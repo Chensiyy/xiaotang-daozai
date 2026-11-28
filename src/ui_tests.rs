@@ -3619,25 +3619,25 @@ fn quota_text_stays_inside_the_inner_ring_at_zero_and_full_usage() {
         if dual {windows.insert(0,Window{label:"5 小时".into(),seconds:Some(18000),remaining,reset,amount:None});}
         h.app.quota_event(Event{id:"preview-0".into(),result:Ok(Snapshot{windows,..Default::default()})});
         h.app.show_page(6);h.hover(H::local(300.0,60.0),1.0);
-        let center=H::local(103.0,105.0);
+        let center=H::local(64.0,106.0);
         let inner=h.shapes.iter().filter_map(|shape|match &shape.shape {
-            egui::Shape::Circle(circle) if circle.center.distance(center)<0.5 && circle.radius>15.0 && circle.stroke.width>0.0=>Some(circle.radius-circle.stroke.width/2.0),
+            egui::Shape::Circle(circle) if circle.center.distance(center)<0.5 && circle.radius>8.0 && circle.stroke.width>0.0=>Some(circle.radius-circle.stroke.width/2.0),
             egui::Shape::Path(path) if path.points.len()>2 && path.stroke.width>0.0=>{
                 let radius=path.points[0].distance(center);
-                ((15.0..35.0).contains(&radius) && path.points.iter().all(|point|(point.distance(center)-radius).abs()<0.5)).then_some(radius-path.stroke.width/2.0)
+                ((8.0..17.0).contains(&radius) && path.points.iter().all(|point|(point.distance(center)-radius).abs()<0.5)).then_some(radius-path.stroke.width/2.0)
             },
             _=>None,
-        }).reduce(f32::min).unwrap_or(35.0);
+        }).reduce(f32::min).expect("应绘制 Codex 额度环");
         for shape in &h.shapes {if let egui::Shape::Text(text)=&shape.shape {
             let rect=text.visual_bounding_rect();
-            if rect.center().distance(center)<35.0 {
+            if rect.center().distance(center)<16.0 {
                 for corner in [rect.left_top(),rect.right_top(),rect.left_bottom(),rect.right_bottom()] {
                     assert!(corner.distance(center)+0.5<inner,"{} 的文字不得碰到额度环，双周期={dual}，剩余={remaining}",text.galley.text());
                 }
             }
         }}
         let texts:Vec<_>=h.shapes.iter().filter_map(|shape|match &shape.shape {
-            egui::Shape::Text(text) if text.visual_bounding_rect().left()>=H::local(157.0,0.0).x && text.visual_bounding_rect().top()>=68.0 && text.visual_bounding_rect().bottom()<=144.0=>Some((text.galley.text().to_owned(),text.visual_bounding_rect())),_=>None,
+            egui::Shape::Text(text) if text.visual_bounding_rect().left()>=H::local(89.0,0.0).x && text.visual_bounding_rect().top()>=68.0 && text.visual_bounding_rect().bottom()<=144.0=>Some((text.galley.text().to_owned(),text.visual_bounding_rect())),_=>None,
         }).collect();
         for (i,(a,rect)) in texts.iter().enumerate(){for (b,other) in &texts[i+1..]{assert!(!rect.intersects(*other),"{a} 与 {b} 不得重叠");}}
         let label=if dual {"5 小时"}else{"本周剩余"};
@@ -3953,21 +3953,19 @@ fn quota_update_status_is_visible_for_every_provider_and_keeps_failed_data(){
 }
 
 #[test]
-fn codex_thread_panel_opens_without_a_quota_account_and_returns() {
-    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut h = H::new();
-    h.app.quota.config.accounts.clear();
-    h.app.show_page(6);
-    h.hover(H::local(245.,90.),1.);
-    let visible = |h: &H, text: &str| h.shapes.iter().any(|shape|
-        matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text()==text));
-    assert!(visible(&h,"Codex 对话 ›"));
-    h.click(H::local(117.,16.5));
-    h.frame(vec![]);
-    assert!(visible(&h,"Codex · 最近对话"));
-    h.click(H::local(117.,16.5));
-    h.frame(vec![]);
-    assert!(visible(&h,"还没有添加 AI 账号"));
+fn codex_threads_share_the_quota_page() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    for accounts in [0,1] {
+        let mut h=H::new();
+        h.app.quota.config.accounts.clear();
+        h.quota_accounts(accounts);
+        h.app.show_page(6);
+        h.hover(H::local(245.,90.),1.);
+        let visible=|text:&str|h.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(t) if t.galley.text()==text));
+        assert!(visible("最近对话"));
+        assert!(visible(if accounts==0 {"还没有添加 AI 账号"} else {"100%"}));
+        assert!(!visible("Codex 对话 ›"));
+    }
 }
 
 #[test]

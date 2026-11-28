@@ -562,7 +562,6 @@ impl App {
         }
     }
     pub(crate) fn page_quota(&mut self,c:&Card,header:&Card){
-        if self.quota.codex_threads.panel(c) { return; }
         if header.hit(303.0,8.0,32.0,21.0,"quota-refresh").on_hover_text("刷新额度").clicked(){
             #[cfg(feature = "sdk-js")]
             self.plugins.refresh_quota();
@@ -597,6 +596,7 @@ impl App {
         #[cfg(not(feature = "sdk-js"))]
         let position=builtin_position;
         let Some(pos)=position.or_else(||(!sources.is_empty()).then_some(0)) else{
+            self.quota.codex_threads.panel(c);
             c.text(43.0,61.0,"还没有添加 AI 账号",13.0,W::Bold,theme::WHITE,H::Left);
             c.text(43.0,80.0,"连接 AI 账号，查看剩余额度",10.5,W::Regular,theme::GRAY,H::Left);
             let(r,b)=crate::paint::material_capsule(c,43.0,92.0,94.0,24.0,"add-quota-account",theme::BTN,theme::BTN_HOVER,
@@ -658,7 +658,7 @@ impl App {
                     else if a.provider==Provider::Claude{format!("本地记录 · {time}")}
                     else if let Some(wallet)=&s.wallet{let b=wallet.primary();if wallet.balances.len()>1{let other=wallet.balances.iter().find(|other|other.currency!=b.currency).unwrap();format!("另有 {} {} · {time}",other.currency,other.full(other.total))}else{format!("{} · {time} 更新",b.currency)}}
                     else{format!("{time} 更新")};
-                let x=if a.provider.balance(){125.0}else{157.0};let width=357.0-x;let y=154.0;
+                let (x,width)=if a.provider==Provider::Codex {(43.,150.)} else {let x=if a.provider.balance(){125.0}else{157.0};(x,357.0-x)};let y=154.0;
                 c.centered_text(x,y,&c.fit(&status,10.0,W::Regular,width),10.0,W::Regular,if stale.is_some()&&!busy{Color32::from_rgb(255,166,77)}else{theme::DIM},H::Left);
                 let tooltip=match stale{
                     Some(reason) if !busy=>format!("上次记录 · {time}\n{reason}"),
@@ -666,6 +666,35 @@ impl App {
                 };
                 c.hit(x,y-6.0,width,8.0,("quota-update-time",&a.id)).on_hover_text(tooltip);
             }
+        }
+        if a.provider == Provider::Codex {
+            self.quota.codex_threads.panel(c);
+            let plan = snapshot.map(|s| s.plan.trim()).unwrap_or("");
+            let plan = match plan {"pro"|"prolite"|"pro_lite"=>"Pro","plus"=>"Plus","free"=>"Free","team"|"business"=>"Business","enterprise"=>"Enterprise",other=>other};
+            let label = if plan.is_empty() { "Codex".to_owned() } else { format!("Codex · {plan}") };
+            c.centered_text(43.,61.,&c.fit(&label,11.,W::Semibold,149.),11.,W::Semibold,theme::WHITE,H::Left);
+            ring(c,a,snapshot,64.,106.,32.,colors);
+            if let Some(s) = snapshot.filter(|s| !s.rings().is_empty()) {
+                let now = chrono::Local::now();
+                let windows=s.rings();
+                for (i,w) in windows.iter().take(2).enumerate() {
+                    let y = 83. + i as f32 * 34.;
+                    let value = w.value_text();
+                    let width = (101. - c.text_w(&value,13.,W::Bold)).max(1.);
+                    let label=if windows.len()==1 {format!("{}剩余",w.label)} else {w.label.clone()};
+                    c.centered_text(89.,y,&c.fit(&label,10.,W::Semibold,width),10.,W::Semibold,colors[i],H::Left);
+                    c.centered_text(192.,y,&value,13.,W::Bold,theme::WHITE,H::Right);
+                    let reset = quota_reset_text(s,w,&now);
+                    c.centered_text(89.,y+14.,&c.fit(&reset,9.,W::Regular,104.),9.,W::Regular,theme::GRAY,H::Left);
+                    c.hit(88.,y+8.,105.,13.,("codex-reset",i)).on_hover_text(reset);
+                }
+            } else {
+                let message = result.and_then(|r|r.as_ref().err()).map(String::as_str).unwrap_or("等待更新额度");
+                for (i,line) in c.wrap(message,10.,W::Regular,101.,3).iter().enumerate() {
+                    c.text(89.,92.+i as f32*15.,line,10.,W::Regular,theme::GRAY,H::Left);
+                }
+            }
+            return;
         }
         if a.provider==Provider::WorkBuddy{
             logo(c,a.provider,85.0,105.0,44.0);

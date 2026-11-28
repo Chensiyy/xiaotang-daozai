@@ -73,7 +73,6 @@ pub(crate) struct Monitor {
     receiver: Option<mpsc::Receiver<Option<Snapshot>>>,
     stop: Option<mpsc::Sender<()>>,
     snapshot: Option<Snapshot>,
-    show_list: bool,
     open_error: bool,
 }
 
@@ -122,61 +121,39 @@ impl Monitor {
         }
     }
 
-    pub(crate) fn panel(&mut self, c: &Card) -> bool {
-        let label = if self.show_list {
-            "‹ 返回额度"
-        } else {
-            "Codex 对话 ›"
-        };
-        let (button, b) = crate::paint::capsule(
-            c,
-            82.,
-            8.,
-            71.,
-            17.,
-            "codex-history",
-            theme::BTN,
-            theme::BTN_HOVER,
-        );
-        b.centered_text(
-            117.5,
-            16.5,
-            label,
-            10.,
-            W::Semibold,
-            theme::WHITE,
-            H::Center,
-        );
-        if button.clicked() {
-            self.show_list = !self.show_list;
-            self.open_error = false;
-        }
-        if !self.show_list {
-            return false;
-        }
+    pub(crate) fn panel(&mut self, c: &Card) {
+        c.seg((198., 55.), (198., 157.), 1., theme::BTN);
         let caption = if self.open_error {
-            "无法打开 Codex，请检查链接关联"
+            "无法打开 Codex 链接"
         } else {
-            "Codex · 最近对话"
+            "最近对话"
         };
-        c.centered_text(48., 45., caption, 10., W::Regular, theme::GRAY, H::Left);
+        c.centered_text(206., 61., caption, 10., W::Regular, theme::GRAY, H::Left);
         let Some(snapshot) = &self.snapshot else {
             c.text(
-                60.,
-                105.,
-                "暂未读到本机 Codex 桌面对话",
+                206.,
+                106.,
+                "暂未读到本机对话",
                 11.,
                 W::Regular,
                 theme::GRAY,
                 H::Left,
             );
-            return true;
+            return;
         };
         if snapshot.recent.is_empty() {
-            c.text(60., 105., "暂无对话", 11., W::Regular, theme::GRAY, H::Left);
+            c.text(
+                206.,
+                105.,
+                "暂无对话",
+                11.,
+                W::Regular,
+                theme::GRAY,
+                H::Left,
+            );
         }
         for (i, row) in snapshot.recent.iter().enumerate() {
-            let y = 63. + i as f32 * 21.;
+            let y = 77. + i as f32 * 18.;
             let status = match row.activity.phase {
                 Phase::Silent => "长时间无活动",
                 Phase::Running => "执行中",
@@ -189,35 +166,38 @@ impl Monitor {
             let time = DateTime::from_timestamp_millis(row.time)
                 .map(|t| t.with_timezone(&Local).format("%m/%d %H:%M").to_string())
                 .unwrap_or_default();
-            let hit = c.hit(44., y - 9., 312., 19., ("codex-thread", &row.id));
+            let hit = c.hit(204., y - 8., 173., 16., ("codex-thread", &row.id));
             if hit.hovered() {
-                c.fill(44., y - 9., 312., 19., 5., theme::BTN_HOVER);
+                c.fill(204., y - 8., 173., 16., 5., theme::BTN_HOVER);
             }
             c.centered_text(
-                48.,
+                215.,
                 y,
-                &c.fit(&row.title, 10.5, W::Semibold, 170.),
+                &c.fit(&row.title, 10.5, W::Semibold, 123.),
                 10.5,
                 W::Semibold,
                 theme::WHITE,
                 H::Left,
             );
-            c.centered_text(
-                278.,
-                y,
-                status,
-                9.5,
-                W::Regular,
-                if row.activity.phase == Phase::Running {
-                    Color32::GOLD
-                } else if row.unread {
-                    Color32::LIGHT_GREEN
-                } else {
-                    theme::GRAY
-                },
-                H::Right,
-            );
-            c.centered_text(354., y, &time, 9., W::Regular, theme::GRAY, H::Right);
+            let dot = match row.activity.phase {
+                Phase::Running => Color32::GOLD,
+                _ if row.unread => Color32::LIGHT_GREEN,
+                Phase::Failed => Color32::LIGHT_RED,
+                _ => theme::DIM,
+            };
+            c.circle(208., y, 2.1, dot);
+            let short_time = DateTime::from_timestamp_millis(row.time)
+                .map(|at| {
+                    let at = at.with_timezone(&Local);
+                    at.format(if at.date_naive() == Local::now().date_naive() {
+                        "%H:%M"
+                    } else {
+                        "%m/%d"
+                    })
+                    .to_string()
+                })
+                .unwrap_or_default();
+            c.centered_text(376., y, &short_time, 9., W::Regular, theme::GRAY, H::Right);
             let mut detail = format!("{}\n最近活动  {} · {status}", row.title, time);
             for (label, stamp) in [
                 ("开始", row.activity.started),
@@ -237,7 +217,6 @@ impl Monitor {
                 self.open_error = !open(&row.id);
             }
         }
-        true
     }
 }
 
@@ -360,6 +339,18 @@ fn read_phase(path: &Path) -> std::io::Result<Activity> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_unread_clears_on_read_and_ignores_remote_hosts() {
+        let id = "01234567-89ab-cdef-0123-456789abcdef";
+        let state = |local: Vec<&str>| {
+            serde_json::json!({
+            "version":1, "unreadByIdentity":{"account":{"local:device":local,"durable:remote":[id]}}
+        }).to_string()
+        };
+        assert!(desktop_unread(&state(vec![id])).contains(id));
+        assert!(desktop_unread(&state(vec![])).is_empty());
+    }
 
     #[cfg(windows)]
     #[test]
@@ -487,10 +478,24 @@ fn scan(cache: &mut Cache) -> Option<Snapshot> {
     let home = std::env::var_os("CODEX_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join(".codex")))?;
-    let rows = read_rows(&home.join("state_5.sqlite"))?;
+    let sql = c"SELECT t.id, COALESCE(NULLIF(t.name,''),NULLIF(t.title,''),'未命名对话'),
+                       COALESCE(t.updated_at_ms,t.updated_at*1000) AS activity_time,
+                       t.rollout_path
+                FROM threads t
+                WHERE t.archived=0 AND t.thread_source IN ('user','voice_chat')
+                  AND t.originator IN ('Codex Desktop','codex_work_desktop')
+                ORDER BY activity_time DESC,t.id";
+    let rows = read_rows::<4>(&home.join("state_5.sqlite"), sql)?;
+    let unread = read_rows::<1>(
+        &home.join(".codex-global-state.sqlite"),
+        c"SELECT value FROM settings WHERE scope='global' AND key='electron-thread-read-state-v1'",
+    )
+    .and_then(|rows| rows.into_iter().next())
+    .map(|[value]| desktop_unread(&value))
+    .unwrap_or_default();
     let mut snapshot = Snapshot::default();
     let mut next = Cache::new();
-    for [id, title, time, path, unread] in rows {
+    for [id, title, time, path] in rows {
         if !valid_id(&id) {
             continue;
         }
@@ -517,10 +522,10 @@ fn scan(cache: &mut Cache) -> Option<Snapshot> {
             }
         }
         snapshot.record(Thread {
+            unread: unread.contains(&id),
             id,
             title,
             time: time.parse().unwrap_or_default(),
-            unread: unread == "1",
             activity,
         });
     }
@@ -528,13 +533,35 @@ fn scan(cache: &mut Cache) -> Option<Snapshot> {
     Some(snapshot)
 }
 
+fn desktop_unread(value: &str) -> std::collections::HashSet<String> {
+    let mut ids = std::collections::HashSet::new();
+    if let Ok(state) = serde_json::from_str::<serde_json::Value>(value) {
+        if let Some(identities) = state["unreadByIdentity"].as_object() {
+            for hosts in identities.values().filter_map(|v| v.as_object()) {
+                for (_, threads) in hosts.iter().filter(|(key, _)| key.starts_with("local:")) {
+                    ids.extend(
+                        threads
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|v| v.as_str())
+                            .filter(|id| valid_id(id))
+                            .map(str::to_owned),
+                    );
+                }
+            }
+        }
+    }
+    ids
+}
+
 #[cfg(not(windows))]
-fn read_rows(_: &Path) -> Option<Vec<[String; 5]>> {
+fn read_rows<const N: usize>(_: &Path, _: &std::ffi::CStr) -> Option<Vec<[String; N]>> {
     None
 }
 
 #[cfg(windows)]
-fn read_rows(path: &Path) -> Option<Vec<[String; 5]>> {
+fn read_rows<const N: usize>(path: &Path, sql: &std::ffi::CStr) -> Option<Vec<[String; N]>> {
     use std::ffi::{c_char, c_int, c_void, CStr, CString};
     type Callback =
         unsafe extern "C" fn(*mut c_void, c_int, *mut *mut c_char, *mut *mut c_char) -> c_int;
@@ -556,13 +583,13 @@ fn read_rows(path: &Path) -> Option<Vec<[String; 5]>> {
         fn sqlite3_busy_timeout(db: *mut c_void, milliseconds: c_int) -> c_int;
         fn sqlite3_close(db: *mut c_void) -> c_int;
     }
-    unsafe extern "C" fn collect(
+    unsafe extern "C" fn collect<const N: usize>(
         data: *mut c_void,
         n: c_int,
         cols: *mut *mut c_char,
         _: *mut *mut c_char,
     ) -> c_int {
-        if n != 5 || cols.is_null() {
+        if n as usize != N || cols.is_null() {
             return 1;
         }
         let row = std::array::from_fn(|i| {
@@ -575,27 +602,20 @@ fn read_rows(path: &Path) -> Option<Vec<[String; 5]>> {
                     .into_owned()
             }
         });
-        unsafe { &mut *data.cast::<Vec<[String; 5]>>() }.push(row);
+        unsafe { &mut *data.cast::<Vec<[String; N]>>() }.push(row);
         0
     }
-    let sql = c"SELECT t.id, COALESCE(NULLIF(t.name,''),NULLIF(t.title,''),'未命名对话'),
-                       COALESCE(t.updated_at_ms,t.updated_at*1000) AS activity_time,
-                       t.rollout_path, r.first_unread_turn IS NOT NULL
-                FROM threads t LEFT JOIN thread_read_receipts r ON r.thread_id=t.id
-                WHERE t.archived=0 AND t.thread_source IN ('user','voice_chat')
-                  AND t.originator IN ('Codex Desktop','codex_work_desktop')
-                ORDER BY activity_time DESC,t.id";
     let path = CString::new(path.to_string_lossy().as_bytes()).ok()?;
     let mut db = std::ptr::null_mut();
-    let mut rows = Vec::<[String; 5]>::new();
+    let mut rows = Vec::<[String; N]>::new();
     unsafe {
         let ok = sqlite3_open_v2(path.as_ptr(), &mut db, 1, std::ptr::null()) == 0
             && sqlite3_busy_timeout(db, 150) == 0
             && sqlite3_exec(
                 db,
                 sql.as_ptr(),
-                Some(collect),
-                (&mut rows as *mut Vec<[String; 5]>).cast(),
+                Some(collect::<N>),
+                (&mut rows as *mut Vec<[String; N]>).cast(),
                 std::ptr::null_mut(),
             ) == 0;
         if !db.is_null() {
