@@ -81,7 +81,7 @@ impl BarStyle {
                 (values + Self::rate_columns(mask).count()) as f32 * 23.
             }
             Self::Gauges => 90.,
-            Self::Dashboard => 158.,
+            Self::Dashboard => 136.,
             Self::Cores | Self::Pulse => 46.,
             Self::Network => 34.,
         }
@@ -95,7 +95,7 @@ impl BarStyle {
             Self::Pulse => 78.,
             Self::Cores => 104.,
             Self::Network => 88.,
-            Self::Dashboard => 308.,
+            Self::Dashboard => 279.,
         }
     }
     pub(crate) fn key(self) -> &'static str {

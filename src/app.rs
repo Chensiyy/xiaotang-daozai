@@ -2333,6 +2333,11 @@ impl App {
         self.t = env.t;
         self.fullscreen_hidden=env.fullscreen_hidden;
         self.quota_tick();
+        #[cfg(windows)]
+        if !cfg!(test) {
+            let enabled = self.quota_active();
+            self.quota.codex_threads.tick(&ctx, enabled);
+        }
         self.weather_tick();
         self.current_hour=env.hour();
         self.system_idle=env.idle_seconds;

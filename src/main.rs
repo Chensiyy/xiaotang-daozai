@@ -53,9 +53,6 @@ struct Shell {
     #[cfg(windows)]
     system_rx: std::sync::mpsc::Receiver<daozai::system::Observation>,
     fullscreen: Option<daozai::display_layout::Bounds>,
-    input_state:daozai::input::Monitor,
-    #[cfg(windows)]
-    input_keys:Option<daozai::input::Shortcuts>,
     #[cfg(windows)]
     incoming: Option<daozai::system::Notifications>,
     #[cfg(windows)]
@@ -288,11 +285,10 @@ impl Shell {
         app.start_plugin_notices(&cc.egui_ctx);
         #[cfg(windows)]
         let incoming=if app.settings.read_notifications {match daozai::system::connect_with_settings(cc.egui_ctx.clone(),&app.settings){Ok(rx)=>Some(rx),Err(e)=>{app.listener_status=format!("Windows 无法读取通知：{}",e.code());None}}}else{None};
-        // 音频、网络与输入法查询由后台完成，避免首帧等待系统服务。
+        // 音频与网络查询由后台完成，避免首帧等待系统服务。
         diagnostics::startup("创建后台采样与窗口");
-        let initial_input=None;
         #[cfg(windows)] let system_state=daozai::system::Snapshot::default();
-        #[cfg(windows)] let system_rx=daozai::system::observe(cc.egui_ctx.clone(),system_state.clone(),initial_input);
+        #[cfg(windows)] let system_rx=daozai::system::observe(cc.egui_ctx.clone(),system_state.clone());
         // 岛体大小只作用于主窗口，在首帧之前生效，避免启动时先按 100% 闪一下。
         #[cfg(windows)] eframe::set_root_viewport_scale(app.settings.island_scale());
         #[cfg(windows)]
@@ -380,8 +376,6 @@ impl Shell {
             #[cfg(windows)] system_ready:false,
             #[cfg(windows)] system_rx,
             fullscreen:None,
-            input_state:daozai::input::Monitor::new(initial_input),
-            #[cfg(windows)] input_keys:daozai::input::Shortcuts::start(),
             #[cfg(windows)] incoming,
             #[cfg(windows)] messengers:Default::default(),
             #[cfg(windows)] unread_at:PollClock::default(),
@@ -699,12 +693,6 @@ impl eframe::App for Shell {
         #[cfg(windows)]
         {
             while let Ok(observation)=self.system_rx.try_recv(){
-                let next=observation.input;
-                let manual=next.is_some_and(|state|self.input_keys.as_ref().is_some_and(|keys|keys.allows(state.context)));
-                if let Some(label)=self.input_state.observe(next,manual){
-                    if let Some(keys)=&self.input_keys{keys.clear();}
-                    if self.app.settings.system_hud{self.app.alert("键盘输入语言",label,5,false);}
-                }
                 let new=observation.system;
                 // 切换输出设备时，系统会恢复该设备的音量；等待它稳定后再提示调节。
                 if new.audio_endpoint!=self.system_state.audio_endpoint {self.volume_quiet=PollClock::now();}

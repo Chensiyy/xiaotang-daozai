@@ -65,6 +65,7 @@ mod plugin_status;
 #[cfg(feature = "sdk-js")]
 mod plugin_status_ui;
 mod quota_ui;
+mod codex_threads;
 pub mod weather;
 mod weather_ui;
 mod weather_source_ui;

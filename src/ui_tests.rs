@@ -3953,6 +3953,24 @@ fn quota_update_status_is_visible_for_every_provider_and_keeps_failed_data(){
 }
 
 #[test]
+fn codex_thread_panel_opens_without_a_quota_account_and_returns() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    h.app.quota.config.accounts.clear();
+    h.app.show_page(6);
+    h.hover(H::local(245.,90.),1.);
+    let visible = |h: &H, text: &str| h.shapes.iter().any(|shape|
+        matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text()==text));
+    assert!(visible(&h,"Codex 对话 ›"));
+    h.click(H::local(117.,16.5));
+    h.frame(vec![]);
+    assert!(visible(&h,"Codex · 最近对话"));
+    h.click(H::local(117.,16.5));
+    h.frame(vec![]);
+    assert!(visible(&h,"还没有添加 AI 账号"));
+}
+
+#[test]
 fn quota_page_navigation_tracks_the_taller_panel(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();h.quota_accounts(1);
     h.app.settings.show_page_shortcuts=false;

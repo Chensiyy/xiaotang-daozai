@@ -41,24 +41,17 @@ pub struct Snapshot {
 #[derive(Clone, PartialEq, Eq)]
 pub struct Observation {
     pub system: Snapshot,
-    pub input: Option<crate::input::State>,
     pub fullscreen: Option<crate::display_layout::Bounds>,
 }
 
-/// 跨进程输入法查询和 COM 状态采样留在后台，只在状态改变时唤醒界面。
-pub fn observe(ctx:eframe::egui::Context,initial:Snapshot,input:Option<crate::input::State>)->Receiver<Observation> {
+/// COM 状态采样留在后台，只在状态改变时唤醒界面。
+pub fn observe(ctx:eframe::egui::Context,initial:Snapshot)->Receiver<Observation> {
     let(tx,rx)=mpsc::sync_channel(1);
     std::thread::Builder::new().name("daozai-system".into()).spawn(move||{
-        let mut current=Observation{system:initial,input,fullscreen:None};
+        let mut current=Observation{system:initial,fullscreen:None};
         let mut delivered=None;
         let mut sampled=crate::poll_clock::PollClock::default();
-        let mut input_at=sampled;
         loop {
-            let identity=crate::input::State::identity();
-            let changed=identity.map(|state|(state.context,state.layout))!=current.input.map(|state|(state.context,state.layout));
-            if changed || crate::input::switch_recent() || input_at.ready(std::time::Duration::from_secs(1)){
-                current.input=crate::input::State::read();input_at=crate::poll_clock::PollClock::now();
-            }
             if sampled.ready(std::time::Duration::from_millis(500)){
                 current.system=Snapshot::read();current.fullscreen=fullscreen();sampled=crate::poll_clock::PollClock::now();
             }

@@ -10,6 +10,7 @@ const CLAUDE_LOCAL_NOTICE:&str="由于 Claude 对网络使用环境要求较高�
 
 #[derive(Default)]
 pub(crate) struct State {
+    pub(crate) codex_threads: crate::codex_threads::Monitor,
     cache_path:Option<std::path::PathBuf>,
     pub config:Config,pub rows:HashMap<String,Result<Snapshot,String>>,pub busy:HashSet<String>,
     #[cfg(feature = "sdk-js")]
@@ -547,6 +548,7 @@ impl App {
             let extra=(layout.widths[crate::bar_layout::quota_slot(position)]-27.0).max(0.0);
             let x=if extra>0.0{x-extra/2.0}else{x};
             ring(c,a,snapshot,x,15.0,27.0,accent_colors(&self.quota.config,a));
+            if a.provider==Provider::Codex { self.quota.codex_threads.dot(c,x+10.,5.); }
             if extra>0.0{let stale=self.quota.stale.contains_key(&a.id);if let Some(text)=self.quota.tail_text(&a.id){c.text(x+15.5,21.0,&text,theme::size::PILL_CLOCK,W::Bold,if stale{theme::GRAY}else{theme::WHITE},H::Left);}}
             let mut same=self.quota.config.accounts.iter().filter(|other|other.provider==a.provider && other.enabled);
             if same.clone().count()>1{let n=same.position(|other|other.id==a.id).unwrap_or(0)+1;c.circle(x+10.0,24.0,4.5,Color32::from_gray(225));c.text(x+10.0,26.8,&n.to_string(),6.5,W::Bold,Color32::BLACK,H::Center);}
@@ -560,6 +562,7 @@ impl App {
         }
     }
     pub(crate) fn page_quota(&mut self,c:&Card,header:&Card){
+        if self.quota.codex_threads.panel(c) { return; }
         if header.hit(303.0,8.0,32.0,21.0,"quota-refresh").on_hover_text("刷新额度").clicked(){
             #[cfg(feature = "sdk-js")]
             self.plugins.refresh_quota();
@@ -1469,6 +1472,7 @@ impl App {
             }else{summary="余额暂不可用".into();}
         }else{
             ring(c,&a,snapshot.as_ref(),cx,mid,26.0,accent_colors(&self.quota.config,&a));
+            if a.provider==Provider::Codex { self.quota.codex_threads.dot(c,cx+10.,mid-10.); }
             let mut same=self.quota.config.accounts.iter().filter(|other|other.provider==a.provider && other.enabled);
             if same.clone().count()>1{let n=same.position(|other|other.id==a.id).unwrap_or(0)+1;c.circle(cx+10.0,mid+9.0,4.5,Color32::from_gray(225));c.text(cx+10.0,mid+11.8,&n.to_string(),6.5,W::Bold,Color32::BLACK,H::Center);}
             summary=self.quota_ring_summary(&a,snapshot.as_ref());
