@@ -1601,9 +1601,7 @@ impl Package {
             if !self.manifest.has_capability("action") && status.has_interactions() {
                 return Err(fail("此插件未声明状态页交互能力"));
             }
-            if !status.valid() {
-                return Err(fail("状态页需要返回格式有效的 status 或 null"));
-            }
+            status.validate()?;
             self.manifest.check_action_links(status)?;
         }
         if let Some(canvas) = output.canvas.take() {
