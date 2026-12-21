@@ -1640,7 +1640,9 @@ impl App {
             c.text(46.0,108.0,if hidden{crate::tr!("已隐藏 · 点击查看", "Click to reveal")}else{crate::tr!("点击复制", "Click to copy")},10.5,W::Regular,theme::DIM,H::Left);
             c.text(166.0,108.0,item.time.rsplit(' ').next().unwrap_or(&item.time),10.0,W::Regular,theme::GRAY,H::Right);
             c.hit(42.0,38.0,128.0,16.0,"mail-code-source").on_hover_text(crate::tr!("来自：{from}\n{subject}\n收件邮箱：{account}\n{time}", "From: {from}\n{subject}\nTo: {account}\n{time}"; from=item.from,subject=item.subject,account=item.account,time=item.time));
-            if c.hit(40.0,56.0,132.0,38.0,("mail-code",item.uid)).on_hover_text(crate::tr!("复制 {from} 的验证码", "Copy code from {from}"; from=item.from)).clicked(){if hidden{self.reveal_mail_code(raw);}else{cmds.push(Cmd::Copy(value.to_string()));self.code_copied(value);}}
+            if c.hit(40.0,56.0,132.0,64.0,("mail-code",item.uid)).on_hover_text(crate::tr!("复制 {from} 的验证码", "Copy code from {from}"; from=item.from)).clicked(){
+                if hidden {self.reveal_mail_code(raw);} else {cmds.push(Cmd::CopyCode(value.to_string()));}
+            }
         }
         use crate::mail_manage::{Action,Folder};
         let folder=self.mail.manage.folder();let trash=folder==Folder::Trash;
@@ -1862,8 +1864,7 @@ impl App {
             c.text(46.0 + w + 6.0, y, crate::tr!("点击复制", "Click to copy"), 10.5, W::Regular, theme::DIM, H::Left);
             let hit = c.hit(42.0, y - 14.0, w + 14.0 + c.text_w(crate::tr!("点击复制", "Click to copy"), 10.5, W::Regular), 24.0, ("mail-detail-code", item.uid));
             if hit.clicked() {
-                cmds.push(Cmd::Copy(code.clone()));
-                self.code_copied(code);
+                cmds.push(Cmd::CopyCode(code.clone()));
             }
         }
     }

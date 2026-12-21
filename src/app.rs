@@ -238,6 +238,14 @@ pub(crate) const UNREAD_SLOT: f32 = 36.0;
 /// 收起时两个来源图标的间距：并排各占一格，不叠放。
 fn unread_step(_horizontal: bool) -> f32 { 22.0 }
 
+fn unread_hint(unread:Unread,name:&str)->String {
+    if unread.source.adapter().dismiss_unread {
+        crate::tr!("查看{name} · 右键关闭提醒", "Open {name} · Right-click to dismiss";)
+    } else {
+        crate::tr!("查看{name}", "Open {name}";)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotificationSound { Silent, System, Health }
 
@@ -254,6 +262,7 @@ pub enum Cmd {
     Focus,
     Reveal(PathBuf),
     Copy(String),
+    CopyCode(String),
     Notify(String, String, NotificationSound),
     PlayReminderSound,
     RequestNotifications,
@@ -1529,8 +1538,8 @@ impl App {
         self.toast_below = true;
     }
 
-    pub(crate) fn code_copied(&mut self, _code:&str) {
-        self.say(crate::tr!("验证码已复制", "Code copied"));
+    pub fn code_copy_result(&mut self, copied:bool) {
+        self.say(if copied {crate::tr!("验证码已复制", "Code copied")} else {crate::tr!("复制失败，请重试", "Couldn't copy. Try again.")});
         self.toast_below = true;
     }
 
@@ -3253,9 +3262,10 @@ impl App {
                 if self.settings.sound && !self.settings.system_notify && alert.can_chime() {
                     self.pending.push(Cmd::PlayReminderSound);
                 }
-                // 展开时没有横幅，健康提醒沿用面板内提示，不暂停其他通知的计时。
-                if self.open && alert.health().is_some() {
-                    self.say(Self::notification_title(&alert.title).to_owned());
+                // 展开时没有横幅，只显示内置提醒标题，避免泄露邮件、会议和待办正文。
+                if self.open && alert.source==crate::extras::AlertSource::Internal && !alert.is_hud()
+                    && alert.title!="专注计时" {
+                    self.say(alert.display_title().to_owned());
                 }
             }
         }
@@ -4517,6 +4527,7 @@ impl App {
                 }
             }
         }
+        let mut dismiss=None;
         for i in 0..self.pending_messengers.len() {
             let u=self.pending_messengers[i];
             let cy=2.0+slot*((i+focus) as f32+0.5)-self.messenger_scroll;
@@ -4531,8 +4542,9 @@ impl App {
             }
             let name=if u.unidentified(){crate::tr!("{} · 账号未确认", "{} · Account unconfirmed";u.source.name())}
                 else{match self.unread_tag(i){Some(n)=>crate::tr!("{} · 账号 {n}", "{} · Account {n}";u.source.name()),None=>u.source.name().to_string()}};
-            let button=inner.hit(0.0,cy-slot/2.0,UNREAD_W,slot,self.unread_id(i)).on_hover_text(crate::tr!("查看{name}", "Open {name}";));
+            let button=inner.hit(0.0,cy-slot/2.0,UNREAD_W,slot,self.unread_id(i)).on_hover_text(unread_hint(u,&name));
             if button.clicked(){cmds.push(Cmd::ViewMessenger(u));}
+            if u.source.adapter().dismiss_unread && button.secondary_clicked(){dismiss=Some(u);}
         }
         let health=self.health_badges();
         let health_offset=focus+self.pending_messengers.len();
@@ -4549,6 +4561,7 @@ impl App {
                 self.confirm_health_reminder(kind);
             }
         }
+        if let Some(u)=dismiss{self.discard_unread(u);}
         if max_scroll>0.0 {
             // 还有没露出的图标：上下边缘各一条淡淡的指示。
             let ink=paint::alpha(theme::WHITE,0.35);
@@ -4591,8 +4604,9 @@ impl App {
         let (w,h)=if horizontal {(messenger_length,BAR_H)}else{(32.0,messenger_length)};
         if count==1 {
             let u=self.pending_messengers[0];
-            let button=c.hit(0.0,0.0,w,h,u.source.name()).on_hover_text(crate::tr!("查看{}", "Open {}";u.source.name()));
+            let button=c.hit(0.0,0.0,w,h,u.source.name()).on_hover_text(unread_hint(u,u.source.name()));
             if button.clicked(){cmds.push(Cmd::ViewMessenger(u));}
+            if u.source.adapter().dismiss_unread && button.secondary_clicked(){self.discard_unread(u);}
         }else if count>1 {
             let button=c.hit(0.0,0.0,w,h,"messenger-stack").on_hover_text(crate::tr!("{count} 条未读 · 展开挑选", "Unread: {count} · Expand to choose";));
             if button.clicked(){self.reveal_unread();}
