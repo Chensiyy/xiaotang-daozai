@@ -574,6 +574,18 @@ fn bounded(path: &Path, max: u64) -> Result<String> {
     }
     Ok(String::from_utf8(bytes)?)
 }
+
+// 只有尚未保存的偏好和原来就不兼容的格式可以回退到默认值。临时读失败时，写入前需要重新加载。
+fn read_preference<T: serde::de::DeserializeOwned + Default>(path: &Path, max: u64) -> Result<T> {
+    match bounded(path, max) {
+        Ok(text) => Ok(serde_json::from_str(&text).unwrap_or_default()),
+        Err(error) => match error.downcast_ref::<std::io::Error>() {
+            Some(e) if e.kind() != std::io::ErrorKind::NotFound => Err(plugin_file_error(e).into()),
+            _ => Ok(T::default()),
+        },
+    }
+}
+
 fn valid_id(id: &str) -> bool {
     id.len() <= 64
         && id.contains('.')
@@ -1974,6 +1986,13 @@ impl LocalPlugins {
     fn path(&self, id: &str) -> PathBuf {
         self.dir.join(format!("local-{id}.json"))
     }
+
+    // 未能读取的记录既不能被重装覆盖，也不能按已卸载清除外观和常驻位置。
+    fn unreadable_record(&self, id: &str) -> bool {
+        valid_id(id) && !self.records.contains_key(id) && !self.invalid.contains(id)
+            && self.path(id).try_exists().unwrap_or(true)
+    }
+
     fn persist_record(&mut self, id: &str, record: Option<&Record>) -> Result<()> {
         let encoded = record.map(serde_json::to_vec).transpose()?;
         let removed = record.is_none_or(|r| r.package.is_none());
@@ -2022,8 +2041,10 @@ impl LocalPlugins {
         {
             return Err(fail("只能启用一个快捷切换插件，请先停用当前使用的插件"));
         }
-        let pin_on_install = r.package.as_ref().is_some_and(|pkg| pkg.manifest.is_pinned_component())
-            && !self.is_pinned_component(id) && !self.pinned.order.iter().any(|item| item == id);
+        let new_component = r.package.as_ref().is_some_and(|pkg| pkg.manifest.is_pinned_component())
+            && !self.is_pinned_component(id);
+        if new_component { self.pinned.ensure_order(&self.dir)?; }
+        let pin_on_install = new_component && !self.pinned.order.iter().any(|item| item == id);
         if pin_on_install {
             let mut order = self.pinned.order.clone();
             order.push(id.to_owned());
@@ -2291,7 +2312,7 @@ impl LocalPlugins {
             record.storage = old.storage.clone();
             record.notice_history = old.notice_history.clone();
             record.values = old.values.clone();
-        } else if self.path(&id).exists() && !self.invalid.contains(&id) {
+        } else if self.unreadable_record(&id) {
             return Err(fail("已有无法读取的插件记录"));
         }
         record.values = pkg.settings_values(&record.values);

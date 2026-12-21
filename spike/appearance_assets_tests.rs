@@ -330,6 +330,37 @@ fn unreadable_plugin_is_not_offered_for_removal_or_overwrite() -> Result<()> {
 
 #[cfg(windows)]
 #[test]
+fn locked_plugin_keeps_its_skin_when_another_appearance_is_saved() -> Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let fixture = Fixtures::new()?;
+    let storage = fixture.0.join("installed");
+    let mut host = LocalPlugins::open(storage.clone());
+    let skin = "example.celadon-skin";
+    let icon = "example.icon";
+    host.install(example_skin())?;
+    host.enable(skin, true)?;
+    host.select_appearance(Kind::Skin, Some(skin))?;
+    host.install(&fixture.pack(icon, Kind::Icon, json!({"icons":{"music":ICON}}))?)?;
+    host.enable(icon, true)?;
+    for file in [host.path(skin), storage.join(Selection::FILE)] {
+        let lock = fs::OpenOptions::new().read(true).share_mode(0).open(&file)?;
+        let mut reopened = LocalPlugins::open(storage.clone());
+        assert_eq!(reopened.appearance_id(Kind::Skin), None);
+        if file == storage.join(Selection::FILE) {
+            assert!(reopened.select_appearance(Kind::Icon, Some(icon)).unwrap_err().to_string().contains("占用"));
+        }
+        drop(lock);
+        reopened.select_appearance(Kind::Icon, Some(icon))?;
+        let mut restored = LocalPlugins::open(storage.clone());
+        assert_eq!(restored.appearance_id(Kind::Skin), Some(skin), "{file:?}");
+        assert_eq!(restored.appearance_id(Kind::Icon), Some(icon));
+        restored.select_appearance(Kind::Icon, None)?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
 fn denied_plugin_file_access_explains_permissions() -> Result<()> {
     let fixture = Fixtures::new()?;
     let storage = fixture.0.join("installed");
