@@ -3450,8 +3450,8 @@ impl App {
         self.last_hit=hit;
         let page_before=self.page;
         let previous_menu=self.shelf_menu_rect.take();
-        let bridge=self.taskbar_bridge(win,self.last_island);
-        let inside = !env.fullscreen_hidden && env.cursor.is_some_and(|c| hit.contains(c) || bridge.is_some_and(|r|r.contains(c)) || previous_menu.is_some_and(|r|r.contains(c)));
+        let over_bridge=self.taskbar_bridge(win,self.last_island).zip(env.cursor).is_some_and(|(r,c)|r.contains(c));
+        let inside = !env.fullscreen_hidden && env.cursor.is_some_and(|c| hit.contains(c) || over_bridge || previous_menu.is_some_and(|r|r.contains(c)));
         let can_keep_hover = !env.fullscreen_hidden && !env.screen_locked && self.position_drag.is_none();
         // 以静止细线为准，避免收起动画和悬停形变把感应区撑到标签栏以外。
         let strip_hover_area = (can_keep_hover && self.settings.wide_minimal_hover
@@ -4078,8 +4078,10 @@ impl App {
         if let Some(r)=messenger_rect{region=region.union(r.expand(5.0));}
         if let Some(rect)=notice_shape {region=region.union(rect.expand2(Vec2::new(12.0,8.0)));}
         if let Some(rect)=notice_details {region=region.union(rect.expand(12.0));}
-        // 胶囊上方留空的那一小条也要在窗口区域内，阴影才不会被截断。
-        if pill && bottom {region.max.y=win.bottom();} else if pill && !side {region.min.y=region.min.y.min(win.top());}
+        // 任务栏面板上移时，原生窗口下沿跟随面板，留出阴影。原位只跟踪悬停，让鼠标能重新进入面板。
+        if pill && bottom {
+            region.max.y=if self.open && self.taskbar_lane.is_some() {panel.bottom()+PILL_GAP}else{win.bottom()};
+        } else if pill && !side {region.min.y=region.min.y.min(win.top());}
         // 浅色皮肤：把这一帧岛体内容统一换成皮肤配色。
         if let Some(palette)=palette {
             let end=crate::skin_paint::shape_count(&ctx,layer);
@@ -4256,7 +4258,7 @@ impl App {
             hit: rel(next_hit),
             page_scroll_area:self.page_scroll_area.or(canvas_scroll).map(rel),
             strip_hover_area:strip_hover_area.filter(|_|minimal_strip && !self.open).map(rel),
-            watch_outside_hover:opening_area_hovered && !inside || self.open && (self.t<self.touch_hold_until || self.t<self.touch_recent_until),
+            watch_outside_hover:opening_area_hovered && !inside || self.open && (over_bridge || self.t<self.touch_hold_until || self.t<self.touch_recent_until),
             click_through: minimal_strip && !self.open && self.position_drag.is_none(),
             notice_hit:notice_shape.into_iter().chain(notice_details).chain(messenger_rect).chain(self.shelf_menu_rect).reduce(|a,b|a.union(b)).map(rel),
             top_bar_notice:top_bar_notice.into_iter().chain(notice_details.map(|r|r.intersect(ui.max_rect()))).filter(|r|r.is_positive()).reduce(|a,b|a.union(b)).map(rel),
