@@ -4343,6 +4343,28 @@ fn wide_minimal_hover_leaves_the_surrounding_click_area_untouched() {
 }
 
 #[test]
+fn minimal_pill_releases_the_title_bar_and_restores_the_gap_on_expansion() {
+    use crate::model::{Dock,IslandShape};
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    for dock in [Dock::Top,Dock::Bottom,Dock::Left,Dock::Right] {
+        let mut h=H::new();
+        h.app.settings.dock=dock;
+        h.app.settings.island_shape=IslandShape::Pill;
+        h.app.settings.minimal=true;
+        for _ in 0..80 {side_frame_with(&mut h,None);}
+        let out=side_frame_with(&mut h,None);
+        assert!(h.app.side_gap()<0.05,"{dock:?} 极简细线不能保留普通胶囊的悬空间距");
+        if dock==Dock::Top {assert!(out.hit.bottom()<=crate::app::BAR_H_MIN+0.1,"不应挡住标题栏的点击");}
+        for _ in 0..90 {side_frame_with(&mut h,Some(out.hit.center()));}
+        assert!(h.app.open,"{dock:?} 贴边后仍应悬停展开");
+        assert_eq!(h.app.side_gap(),crate::app::PILL_GAP);
+        h.app.settings.minimal=false;
+        for _ in 0..80 {side_frame_with(&mut h,None);}
+        assert_eq!(h.app.side_gap(),crate::app::PILL_GAP);
+    }
+}
+
+#[test]
 fn wide_minimal_hover_reaches_the_screen_edge_and_nearby_tabs_on_each_dock() {
     use crate::model::{Dock,IslandShape};
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
@@ -6780,7 +6802,11 @@ fn mascot_stays_beside_the_clock_and_all_resident_components(){
     assert!((h.app.current_width()-width-44.0).abs()<0.1,"岛仔应有独立常驻位置");
     assert_eq!(h.quota_centers().len(),5,"五个常驻账号均显示额度环");
     assert!(h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="09:41")),"岛仔与时钟共存");
-    assert!(h.shapes.iter().filter(|s|matches!(&s.shape,egui::Shape::Path(p) if p.points.len()==13 && (p.stroke.width-3.6).abs()<0.01)).count()>=2,"没有闲置或悬停也应显示眼睛");
+    let eyes=h.shapes.iter().filter_map(|s|match &s.shape {
+        egui::Shape::Rect(r) if (r.rect.width()-3.6).abs()<0.01 && r.rect.height()>=3.6 && r.fill.a()>0=>Some(r.rect.center().x),
+        _=>None,
+    }).collect::<Vec<_>>();
+    assert!(eyes.windows(2).any(|p|(p[1]-p[0]-11.2).abs()<0.01),"没有闲置或悬停也应显示两只眼睛");
 }
 
 #[test]
