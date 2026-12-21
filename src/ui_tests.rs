@@ -9749,6 +9749,42 @@ fn reminder_picker_rejects_past_time_and_cancel_preserves_the_task(){
 }
 
 #[test]
+fn mail_reader_opens_only_the_receiving_providers_webmail_home() {
+    use crate::mail::{Account, Provider};
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    h.ctx.set_embed_viewports(true);
+    let mut item = mail_code_banner_item(7);
+    item.html = r#"<img src="https://example.com/tracking.png">"#.into();
+    h.app.mail.accounts = vec![
+        Account { email:"other@qq.com".into(), provider:Provider::Qq, custom:None, enabled:true, use_windows_proxy:false },
+        Account { email:item.account.clone(), provider:Provider::Gmail, custom:None, enabled:true, use_windows_proxy:false },
+    ];
+    h.app.mail.reading = Some(item);
+    let render = |h: &mut H, events| {
+        h.t += 1.0/60.0;
+        let raw = egui::RawInput { screen_rect:Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(500.0,380.0))),
+            time:Some(h.t), events, focused:true, ..Default::default() };
+        let out = h.ctx.run(raw, |ctx| h.app.mail_reader_ui(ctx));
+        out.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) if t.galley.text()=="打开网页邮箱" => Some(t.visual_bounding_rect().center()),
+            _ => None,
+        })
+    };
+    render(&mut h, vec![]);
+    let pos = render(&mut h, vec![]).expect("全文窗口应提供网页邮箱入口");
+    assert!(!h.app.pending.iter().any(|cmd| matches!(cmd,crate::app::Cmd::OpenUrl(_))));
+    for pressed in [true,false] {
+        render(&mut h, vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
+            pos, button:egui::PointerButton::Primary, pressed, modifiers:Default::default(),
+        }]);
+    }
+    assert!(h.app.pending.iter().any(|cmd| matches!(cmd,crate::app::Cmd::OpenUrl(url) if url=="https://mail.google.com/")));
+    h.app.mail.accounts[1].provider = Provider::Custom;
+    assert!(render(&mut h, vec![]).is_none());
+}
+
+#[test]
 fn full_mail_reader_keeps_the_entire_body_and_scrolls_independently(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
     let body=format!("开头：这是第一段。\n\n{}\n最后一段：全文结束", "这是一段需要阅读的完整邮件正文。\n\n".repeat(200));
@@ -9797,6 +9833,7 @@ fn mail_reader_rich_html_gallery(){
         <hr>
         <p>感谢支持 · <a href="https://example.com/orders">查看订单详情</a></p>
     </body></html>"#;
+    h.app.mail.accounts=vec![crate::mail::Account{email:"reader@example.com".into(),provider:crate::mail::Provider::Gmail,custom:None,enabled:true,use_windows_proxy:false}];
     h.app.mail.reading=Some(crate::mail::Item{received_unix:None,account:"reader@example.com".into(),from:"通知中心".into(),
         subject:"订单 A20261107 已确认".into(),time:"11-07 09:41".into(),code:None,
         html:html.into(),
