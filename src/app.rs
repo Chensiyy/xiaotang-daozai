@@ -2216,6 +2216,19 @@ impl App {
         if self.t<self.touch_reveal_until { self.touch_reveal_until=self.touch_reveal_until.max(until); }
     }
 
+    /// 返回是否全屏隐藏、是否由同屏游戏防误触接管。切入游戏时结束已有唤醒，丢弃排队中的手势。
+    pub fn update_fullscreen(&mut self, activity: Option<crate::display_layout::Fullscreen>, island: Option<crate::display_layout::Bounds>) -> (bool, bool) {
+        let hidden = activity.filter(|active| active.hides_island(&self.settings, island, self.dragging_position()));
+        let game_guard = self.settings.fullscreen_game_guard && hidden.is_some_and(|active| active.game);
+        if game_guard {
+            self.touch_reveal_until = 0.0;
+            self.touch_hold_until = 0.0;
+            self.touch_recent_until = 0.0;
+            self.touch_pending.clear();
+        }
+        (hidden.is_some(), game_guard)
+    }
+
     /// 全屏隐藏状态下是否正由触摸唤醒（外壳据此临时恢复窗口显示与交互）。
     pub fn touch_revealed(&self) -> bool {
         self.t<self.touch_reveal_until

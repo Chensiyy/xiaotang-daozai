@@ -1922,6 +1922,7 @@ impl H {
         };
         let monitor = crate::display_layout::Bounds { left: 0, top: 0, right: 1920, bottom: 1080 };
         let activity = crate::display_layout::Fullscreen { monitor, game: self.fullscreen_game };
+        let (hidden, _) = self.app.update_fullscreen(self.fullscreen.then_some(activity), Some(monitor));
         let env = Env {
             t: self.t,
             interaction_interval: std::time::Duration::from_secs_f64(1.0 / hz),
@@ -1940,7 +1941,7 @@ impl H {
             idle_seconds:self.system_idle,
             screen_locked:self.screen_locked,
             island_hotkey_pressed: std::mem::take(&mut self.island_hotkey_pressed),
-            fullscreen_hidden:self.fullscreen && activity.hides_island(&self.app.settings, Some(monitor), false) && !self.app.touch_revealed(),
+            fullscreen_hidden:hidden && !self.app.touch_revealed(),
             browser_at_top:self.browser_at_top,
             opaque_surface:self.opaque_surface,
             ..Default::default()
@@ -15867,6 +15868,32 @@ fn touch_collapse_in_fullscreen_minimal_does_not_reopen_from_strip_cursor() {
     for _ in 0..30 { h.cursor = Some(egui::pos2(20.0, 150.0)); h.frame(vec![]); }
     for _ in 0..70 { h.cursor = Some(pill); h.frame(vec![]); }
     assert!(h.app.open, "悬停守卫释放后，普通鼠标悬停展开应照旧可用");
+}
+
+#[test]
+fn fullscreen_game_guard_cancels_touch_reveal_and_ignores_pending_taps() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    h.fullscreen = true;
+    h.app.settings.hide_fullscreen = true;
+    h.app.settings.fullscreen_game_guard = true;
+    h.app.touch_gesture(crate::touch::Gesture::NativeTap);
+    h.frame(vec![]);
+    assert!(h.app.touch_revealed(), "普通全屏仍可触摸唤醒");
+
+    h.fullscreen_game = true;
+    h.frame(vec![]);
+    assert!(!h.app.open && !h.app.touch_revealed(), "进入游戏须立即结束触摸唤醒");
+    h.app.touch_gesture(crate::touch::Gesture::NativeTap);
+    h.frame(vec![]);
+    assert!(!h.app.open && !h.app.touch_revealed(), "游戏中不能被残留轻点唤醒");
+
+    h.fullscreen_game = false;
+    h.frame(vec![]);
+    assert!(!h.app.touch_revealed());
+    h.app.touch_gesture(crate::touch::Gesture::NativeTap);
+    h.frame(vec![]);
+    assert!(h.app.touch_revealed(), "离开游戏后恢复普通全屏触摸唤醒");
 }
 
 #[test]
