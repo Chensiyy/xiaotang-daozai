@@ -84,7 +84,10 @@ impl NowPlaying {
         }
         let source=self.source.to_lowercase();
         if (matches!(source.as_str(),"kugou"|"kugou.exe"|"cloudmusic.exe"|"汽水音乐"|"sodamusic.exe"|"spotify"|"spotify.exe"|"kwmusic.exe"|"bodian_pc.exe") || is_qqmusic(&source) || apple_music::is_source(&source)) && self.playback_type==MediaKind::Music{return MediaKind::Music;}
-        if ["chrome","msedge","firefox","brave","opera"].iter().any(|name|source.contains(name)) {
+        // WebView2 桌面播放器可能只提供歌名和歌手，保留 Edge 网页原有的专辑检查。
+        let webview_music=matches!(source.as_str(),"msedgewebview2.exe"|"msedgewebview2")
+            && self.playback_type==MediaKind::Music && self.album.trim().is_empty();
+        if !webview_music && ["chrome","msedge","firefox","brave","opera"].iter().any(|name|source.contains(name)) {
             let album=self.album.trim().to_lowercase();
             if ["youtube","bilibili","抖音","哔哩哔哩"].contains(&album.as_str()){return MediaKind::Video;}
             // 视频作者也可能被放进 Artist；浏览器缺少专辑信息时不自动认作歌曲。
@@ -260,14 +263,27 @@ fn artwork_result<T:windows::core::RuntimeType+'static>(start:impl FnOnce()->win
 
 #[cfg(windows)]
 fn media_result_in<T:windows::core::RuntimeType+'static>(lane:&'static crate::resources::Lane,start:impl FnOnce()->windows::core::Result<windows::Foundation::IAsyncOperation<T>>)->Result<T,MediaQueryError>{
-    // 必须在创建 WinRT 请求之前占用名额；超时请求保留到确认终止。
-    thread_local!{static RETRY_AT:std::cell::Cell<Option<std::time::Instant>>=const{std::cell::Cell::new(None)};}
+    media_result_for(lane,"",start)
+}
+
+#[cfg(windows)]
+fn media_result_for<T:windows::core::RuntimeType+'static>(lane:&'static crate::resources::Lane,source:&str,start:impl FnOnce()->windows::core::Result<windows::Foundation::IAsyncOperation<T>>)->Result<T,MediaQueryError>{
+    // 逐个读取播放器时，单个失效会话不能让后面的所有播放器也进入退避。
+    thread_local!{static RETRY_AT:std::cell::RefCell<Vec<(String,std::time::Instant)>>=const{std::cell::RefCell::new(Vec::new())};}
     let now=std::time::Instant::now();
-    if RETRY_AT.with(|at|at.get().is_some_and(|at|now<at)){return Err(MediaQueryError::new("Start","RetryBackoff"));}
+    if RETRY_AT.with_borrow_mut(|entries|{
+        entries.retain(|(_,at)|now<*at);
+        entries.iter().any(|(id,_)|id==source)
+    }){return Err(MediaQueryError::new("Start","RetryBackoff"));}
+    let defer=|until|RETRY_AT.with_borrow_mut(|entries|{
+        if entries.len()>=32 {entries.remove(0);}
+        entries.push((source.to_owned(),until));
+    });
+    // 必须在创建 WinRT 请求之前占用名额；超时请求保留到确认终止。
     crate::resources::PENDING.reap(now);
     let lease=lane.acquire().ok_or_else(||MediaQueryError::new("Start","CapacityReached"))?;
     let operation=start().map_err(|error|{
-        RETRY_AT.with(|at|at.set(Some(now+Duration::from_secs(2))));
+        defer(now+Duration::from_secs(2));
         MediaQueryError::windows("Start",error)
     })?;
     let start=std::time::Instant::now();
@@ -278,7 +294,7 @@ fn media_result_in<T:windows::core::RuntimeType+'static>(lane:&'static crate::re
             let _=operation.Cancel();
             crate::resources::TIMEOUTS.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
             let after=std::time::Instant::now()+Duration::from_secs(30);
-            RETRY_AT.with(|at|at.set(Some(after)));
+            defer(after);
             crate::resources::PENDING.retain(lease,move||operation.Status().is_ok_and(|status|status!=windows::Foundation::AsyncStatus::Started) && operation.Close().is_ok(),after);
             return Err(match status {
                 Ok(_) => MediaQueryError::new("Status","Timeout"),
@@ -551,7 +567,8 @@ fn kugou_track_change_rejects_the_previous_timeline_and_accepts_a_new_position()
 
 #[cfg(windows)]
 fn read_session(session:&windows::Media::Control::GlobalSystemMediaTransportControlsSession,artwork:&mut ArtworkCache)->Option<NowPlaying>{
-    let props=media_result(||session.TryGetMediaPropertiesAsync())?;
+    let source=media_text(session.SourceAppUserModelId())?;
+    let props=media_result_for(&crate::resources::ASYNC,&source,||session.TryGetMediaPropertiesAsync()).ok()?;
     let title = media_text(props.Title())?;
     let mut artist = media_text(props.Artist())?;
     if title.is_empty() {
@@ -594,7 +611,6 @@ fn read_session(session:&windows::Media::Control::GlobalSystemMediaTransportCont
             duration = e.Duration as f64 / 10_000_000.0;
         }
     }
-    let source=media_text(session.SourceAppUserModelId())?;
     let mut has_position=position>0.0 || duration>0.0 || event_time_ms.is_some();
     if source.eq_ignore_ascii_case("cloudmusic.exe") && duration<=0.0 {
         if let Some((current,total))=netease_timeline::timeline(playing) {
@@ -911,7 +927,7 @@ pub(crate) fn diagnostic_sessions() -> Result<Vec<serde_json::Value>, MediaQuery
             });
         let duration = session.GetTimelineProperties().ok()
             .and_then(|timeline| timeline.EndTime().ok()).is_some_and(|end| end.Duration > 0);
-        let property_query = media_result_in(&crate::resources::ASYNC, || session.TryGetMediaPropertiesAsync());
+        let property_query = media_result_for(&crate::resources::ASYNC, source.as_deref().unwrap_or_default(), || session.TryGetMediaPropertiesAsync());
         let properties = property_query.as_ref().ok();
         let mut row = serde_json::json!({
             "Source": source, "Status": status, "Type": kind, "HasDuration": duration,
@@ -1277,6 +1293,19 @@ mod tests {
     }
     #[test]
     #[cfg(windows)]
+    fn failed_media_source_does_not_block_other_players() {
+        use windows::core::{Error, HRESULT};
+        static LANE: crate::resources::Lane = crate::resources::Lane::new("test-media-players", 1);
+        for source in ["stale.exe", "Tencent.QQMusic", ""] {
+            let result = media_result_for::<bool>(&LANE, source, || Err(Error::from_hresult(HRESULT(0x80070005u32 as i32))));
+            assert_eq!(result.unwrap_err().json()["Kind"], "WindowsError", "{source}");
+        }
+        let retry = media_result_for::<bool>(&LANE, "stale.exe", || panic!("同一播放器仍需退避"));
+        assert_eq!(retry.unwrap_err().json()["Kind"], "RetryBackoff");
+    }
+
+    #[test]
+    #[cfg(windows)]
     fn diagnostic_media_async_error_keeps_the_operation_and_hresult() {
         use windows::core::{Error, HRESULT};
         static TEST_LANE: crate::resources::Lane = crate::resources::Lane::new("test-media-query", 1);
@@ -1544,6 +1573,23 @@ mod tests {
         assert!(cache.system_result(Err(()),start+Duration::from_secs(3)).is_none());
         cache.system_result(Ok(None),start+Duration::from_secs(3));
         assert!(cache.system_result(Err(()),start+Duration::from_secs(4)).is_none());
+    }
+
+    #[test]
+    fn webview2_music_with_an_artist_does_not_need_an_album() {
+        let mut media=NowPlaying{title:"歌曲".into(),artist:"歌手".into(),playback_type:MediaKind::Music,playing:true,..Default::default()};
+        for source in ["MSEdge","msedge.exe","MSEdge.PWA","chrome.exe"] {
+            media.source=source.into();
+            assert_eq!(media.kind(),MediaKind::Unknown,"{source}");
+        }
+        media.source="MSEdgeWebView2.exe".into();
+        assert!(media.is_music());
+        assert!(!media.browser_audio());
+        media.playback_type=MediaKind::Video;
+        assert!(!media.is_music());
+        media.playback_type=MediaKind::Music;
+        media.artist.clear();
+        assert_eq!(session_rank(&media,true),2);
     }
 
     #[test]
