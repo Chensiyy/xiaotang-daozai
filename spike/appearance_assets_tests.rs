@@ -308,6 +308,61 @@ fn appearance_selects_one_skin_and_deselects_on_disable_and_uninstall() -> Resul
     Ok(())
 }
 
+#[cfg(windows)]
+#[test]
+fn unreadable_plugin_is_not_offered_for_removal_or_overwrite() -> Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let fixture = Fixtures::new()?;
+    let storage = fixture.0.join("installed");
+    let id = "example.celadon-skin";
+    let mut host = LocalPlugins::open(storage.clone());
+    host.install(example_skin())?;
+    let lock = fs::OpenOptions::new().read(true).share_mode(0).open(host.path(id))?;
+    let mut reopened = LocalPlugins::open(storage.clone());
+    drop(lock);
+    assert!(!reopened.invalid.contains(id));
+    assert!(reopened.notice.contains("占用"));
+    assert!(reopened.remove_invalid(id).is_err());
+    assert!(reopened.install(example_skin()).is_err());
+    assert!(LocalPlugins::open(storage).installed(id).is_ok());
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn denied_plugin_file_access_explains_permissions() -> Result<()> {
+    let fixture = Fixtures::new()?;
+    let storage = fixture.0.join("installed");
+    fs::create_dir_all(storage.join("local-example.celadon-skin.json"))?;
+    let host = LocalPlugins::open(storage);
+    assert!(host.notice.contains("权限"), "{}", host.notice);
+    assert!(host.invalid.is_empty());
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn denied_plugin_changes_keep_active_appearance_after_restart() -> Result<()> {
+    let fixture = Fixtures::new()?;
+    let storage = fixture.0.join("installed");
+    let mut host = LocalPlugins::open(storage.clone());
+    let id = "example.celadon-skin";
+    host.install(example_skin())?;
+    host.enable(id, true)?;
+    host.select_appearance(Kind::Skin, Some(id))?;
+    use std::os::windows::fs::OpenOptionsExt;
+    let lock = fs::OpenOptions::new().read(true).share_mode(0).open(host.path(id))?;
+    let results = [host.enable(id, false), host.uninstall(id, true), host.uninstall(id, false)];
+    drop(lock);
+    assert_eq!(host.appearance_id(Kind::Skin), Some(id));
+    assert_eq!(LocalPlugins::open(storage).appearance_id(Kind::Skin), Some(id));
+    for result in results {
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("插件") && error.contains("占用"), "{error}");
+    }
+    Ok(())
+}
+
 #[test]
 fn appearance_icons_are_static_and_fall_back_per_module() -> Result<()> {
     for disallowed in [

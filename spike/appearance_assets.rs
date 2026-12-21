@@ -400,7 +400,7 @@ impl LocalPlugins {
         }
     }
 
-    pub(super) fn forget_appearance(&mut self, id: &str) -> Result<()> {
+    pub(super) fn forget_appearance(&mut self, id: &str) -> Result<Option<Selection>> {
         let mut selection = self.appearance.clone();
         let mut changed = false;
         for kind in Kind::SELECTABLE {
@@ -410,16 +410,18 @@ impl LocalPlugins {
             }
         }
         if changed {
+            let previous = self.appearance.clone();
             self.save_appearance(selection)?;
+            return Ok(Some(previous));
         }
-        Ok(())
+        Ok(None)
     }
 
-    fn save_appearance(&mut self, selection: Selection) -> Result<()> {
+    pub(super) fn save_appearance(&mut self, selection: Selection) -> Result<()> {
         crate::model::atomic_write(
             &self.dir.join(Selection::FILE),
             &serde_json::to_vec(&selection)?,
-        )?;
+        ).map_err(|e| super::plugin_file_error(&e))?;
         self.appearance = selection;
         Ok(())
     }
