@@ -1860,6 +1860,7 @@ struct H {
     cmds:Vec<crate::app::Cmd>,
     region:Rect,
     hit:Rect,
+    watch_outside_hover:bool,
     click_through:bool,
     top_bar_notice:Option<Rect>,
     animating:bool,
@@ -1900,7 +1901,7 @@ impl H {
         std::env::set_var("DAOZAI_DATA_DIR", &dir);
         let ctx = egui::Context::default();
         let app = App::new(&ctx, Options { fetch_lyrics: false, pet_idle: 1e9 });
-        Self { ctx, app, t: 0.0, cursor_icon:Default::default(),cursor: None,cmds:vec![],region:Rect::NOTHING,hit:Rect::NOTHING,click_through:false,top_bar_notice:None,animating:false,interactive_transition:false,shapes:Vec::new(), bt:Vec::new(),receivers:Vec::new(),media:Default::default(),power:(None,false),network:None,system_idle:None,screen_locked:false,fullscreen:false,fullscreen_game:false,calendar_date:("2026-10-28","10月28日 周三"),island_hotkey_pressed:false,browser_at_top:None,shown:None,opaque_surface:false,handoff_hidden:false,has_glass:false,file_drop_zone:None,hovered_files:vec![],dropped_files:vec![] }
+        Self { ctx, app, t: 0.0, cursor_icon:Default::default(),cursor: None,cmds:vec![],region:Rect::NOTHING,hit:Rect::NOTHING,watch_outside_hover:false,click_through:false,top_bar_notice:None,animating:false,interactive_transition:false,shapes:Vec::new(), bt:Vec::new(),receivers:Vec::new(),media:Default::default(),power:(None,false),network:None,system_idle:None,screen_locked:false,fullscreen:false,fullscreen_game:false,calendar_date:("2026-10-28","10月28日 周三"),island_hotkey_pressed:false,browser_at_top:None,shown:None,opaque_surface:false,handoff_hidden:false,has_glass:false,file_drop_zone:None,hovered_files:vec![],dropped_files:vec![] }
     }
     fn frame(&mut self, events: Vec<egui::Event>) {
         self.frame_at_refresh(events, 60.0);
@@ -2065,6 +2066,7 @@ fn island_drag_input(h:&mut H,bounds:crate::display_layout::Bounds,ppp:f32,point
         viewports:std::iter::once((egui::ViewportId::ROOT,egui::ViewportInfo{native_pixels_per_point:Some(ppp),..Default::default()})).collect(),..Default::default()};
     let output=h.ctx.run(raw,|ctx|{egui::CentralPanel::default().frame(egui::Frame::new()).show(ctx,|ui|{
         let out=h.app.frame(ui,Rect::from_min_size(ui.max_rect().min,Vec2::new(width,height)),&env);h.region=out.region;h.hit=out.hit;h.cmds.extend(out.cmds);
+        h.watch_outside_hover=out.watch_outside_hover;
     });});
     h.shapes=output.shapes;
     screen
@@ -2360,6 +2362,42 @@ fn dragging_moves_the_island_in_and_out_of_the_taskbar() {
     assert!(Settings::load().in_taskbar() && h.app.toast.is_some(),"挂不上时给出说明");
     for _ in 0..90 {frame(&mut h,Some(Pos2::new(900.0,200.0)),None);}
     assert!(h.app.taskbar_lane.is_some(),"恢复后自动进入任务栏");
+}
+
+#[test]
+fn taskbar_panel_accepts_clicks_when_entered_during_or_after_opening() {
+    use crate::display_layout::Bounds;
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let bounds=Bounds{left:0,top:0,right:1920,bottom:1200};
+    for (ppp,height,right) in [(1.0,40,true),(1.25,60,false)] {
+        for late in [true,false] {
+            let mut h=H::new();
+            h.app.settings.dock=crate::model::Dock::Bottom;
+            h.app.settings.taskbar=true;
+            let mut slot=taskbar_test_slot(620,1320,right);
+            slot.bar.top=bounds.bottom-height;
+            h.app.set_taskbar_slot(Some(slot));
+            h.app.update_taskbar_lane(Some(bounds),ppp);
+            let mut screen=Rect::NOTHING;
+            for _ in 0..90 {screen=island_drag_frame(&mut h,bounds,ppp,None,None);}
+            let entry=h.app.last_island.center()-screen.min.to_vec2();
+            let bar_top=slot.bar.top as f32/ppp;
+            for _ in 0..120 {
+                let pos=if !late && h.app.open {Pos2::new(entry.x,bar_top-24.0)}else{entry};
+                island_drag_frame(&mut h,bounds,ppp,Some(pos),None);
+            }
+            assert!(h.app.open);
+            assert!(((h.region.bottom()-screen.top())*ppp).round()<=slot.bar.top as f32,"原生窗口仍盖住任务栏");
+            assert_eq!(h.watch_outside_hover,late,"光标留在原位时需继续跟踪，进入面板后停止");
+            let arrow=h.ctx.read_response(egui::Id::new(("card",true,"nav-r"))).unwrap().interact_rect.center();
+            assert!(h.region.contains(arrow) && h.hit.contains(arrow));
+            let page=h.app.page();
+            for pressed in [None,Some(true),Some(false)] {
+                island_drag_frame(&mut h,bounds,ppp,Some(arrow-screen.min.to_vec2()),pressed);
+            }
+            assert_ne!(h.app.page(),page,"展开后点击翻页按钮应生效");
+        }
+    }
 }
 
 #[test]
