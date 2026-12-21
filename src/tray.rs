@@ -50,6 +50,7 @@ const CMD_ABOUT: u32 = 4;
 const CMD_MINIMAL: u32 = 5;
 const CMD_SETTINGS:u32=6;
 const TIMER_MENU: usize = 12;
+const TIMER_ICON: usize = 13;
 
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const RUN_VALUE: PCWSTR = w!("Daozai");
@@ -77,9 +78,33 @@ struct Ctx {
     before_exit: Box<dyn Fn() + Send>,
     added: AtomicBool,
     adds: AtomicU32,
+    retries: std::cell::Cell<usize>,
+}
+
+fn icon_retry_delay(retries: &mut usize, added: bool) -> Option<u32> {
+    if added {
+        *retries = 0;
+        return None;
+    }
+    let delay = *[250, 500, 1000, 2000, 2000].get(*retries)?;
+    *retries += 1;
+    Some(delay)
 }
 
 impl Ctx {
+    fn register_icon(&self, hwnd: HWND) {
+        // 资源管理器重建时可能先广播、后就绪。只在登记失败时短暂重试。
+        unsafe { let _ = KillTimer(hwnd, TIMER_ICON); }
+        let added = add_icon(hwnd, self.hicon);
+        self.added.store(added, Ordering::Relaxed);
+        self.adds.fetch_add(1, Ordering::Relaxed);
+        let mut retries = self.retries.get();
+        if let Some(delay) = icon_retry_delay(&mut retries, added) {
+            unsafe { SetTimer(hwnd, TIMER_ICON, delay, None); }
+        }
+        self.retries.set(retries);
+    }
+
     fn state(&self) -> State {
         *self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -354,13 +379,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         return LRESULT(0);
     }
     if ctx.taskbar_msg != 0 && msg == ctx.taskbar_msg {
-        let added = add_icon(hwnd, ctx.hicon);
-        ctx.added.store(added, Ordering::Relaxed);
-        ctx.adds.fetch_add(1, Ordering::Relaxed);
+        ctx.retries.set(0);
+        ctx.register_icon(hwnd);
         return LRESULT(0);
     }
     match msg {
+        WM_TIMER if wp.0 == TIMER_ICON => {
+            if !ctx.added.load(Ordering::Relaxed) { ctx.register_icon(hwnd); }
+            LRESULT(0)
+        }
         WM_CLOSE => {
+            let _ = KillTimer(hwnd, TIMER_ICON);
             remove_icon(hwnd);
             let _ = DestroyWindow(hwnd);
             LRESULT(0)
@@ -449,13 +478,16 @@ impl Tray {
                     hicon,
                     added: AtomicBool::new(false),
                     adds: AtomicU32::new(0),
+                    retries: std::cell::Cell::new(0),
                 });
                 let ctx_ptr = Box::into_raw(ctx);
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, ctx_ptr as isize);
-                let added = add_icon(hwnd, hicon);
-                (*ctx_ptr).added.store(added, Ordering::Relaxed);
-                (*ctx_ptr).adds.store(1, Ordering::Relaxed);
-                let _ = ready_tx.send(Ok((hwnd.0 as isize, added)));
+                // 先交回窗口句柄，避免等待 Explorer 响应时启动方超时丢掉托盘线程。
+                if ready_tx.send(Ok(hwnd.0 as isize)).is_ok() {
+                    (*ctx_ptr).register_icon(hwnd);
+                } else {
+                    let _ = DestroyWindow(hwnd);
+                }
 
                 let mut msg = MSG::default();
                 while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -470,7 +502,7 @@ impl Tray {
             Ok(t) => t,
             Err(_) => return None,
         };
-        let (hwnd, _added) = match ready_rx.recv_timeout(Duration::from_secs(3)) {
+        let hwnd = match ready_rx.recv_timeout(Duration::from_secs(3)) {
             Ok(Ok(v)) => v,
             Ok(Err(e)) => {
                 eprintln!("tray: {e}");
@@ -646,6 +678,16 @@ fn set_autostart_for(user: HKEY, on: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_tray_registration_retries_only_until_success_or_limit() {
+        let mut retries = 0;
+        let delays: Vec<_> = (0..7).map(|_| icon_retry_delay(&mut retries, false)).collect();
+        assert_eq!(delays, [Some(250), Some(500), Some(1000), Some(2000), Some(2000), None, None]);
+        assert_eq!(icon_retry_delay(&mut retries, true), None);
+        assert_eq!(retries, 0);
+        assert_eq!(icon_retry_delay(&mut retries, false), Some(250));
+    }
 
     #[test]
     fn autostart_registry_tracks_windows_and_replaces_missing_target() {
