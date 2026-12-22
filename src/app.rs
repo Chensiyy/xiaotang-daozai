@@ -246,6 +246,7 @@ pub enum NotificationSound { Silent, System, Health }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
     Media(Transport),
+    OpenMusicPlayer(String),
     Open(PathBuf),
     ViewMessenger(Unread),
     #[cfg(windows)]
@@ -943,7 +944,6 @@ pub struct App {
     pub(crate) visible_plugin_pins: Vec<usize>,
     #[cfg(feature="sdk-js")]
     pub(crate) pinned_entry_rects: Vec<(model::Dock, Rect)>,
-    #[cfg(feature="sdk-js")]
     pub(crate) lyric_control_rects: Vec<(model::Dock, Rect)>,
     #[cfg(feature="sdk-js")]
     pinned_return_page: Option<usize>,
@@ -996,8 +996,8 @@ pub struct App {
     touch_recent_until: f64,
     /// 全屏隐藏期间触摸点击唤出的期限：到期后重新回到全屏隐藏。
     touch_reveal_until: f64,
-    /// 触摸点在屏幕空白处抬起：下一帧立刻收起。
-    touch_dismiss_tap: Option<Pos2>,
+    /// 本帧确认的轻点位置，供封面命中和岛外点按收起共用。
+    touch_tap: Option<Pos2>,
     /// 这一次触摸把岛仔展开了（点击展开）。同一次触摸继续上滑不算收回。
     touch_opened_here: bool,
     /// 收起状态轻点岛仔后，等本帧界面先处理天气/系统性能等常驻图标点击；若界面没有展开岛仔，再展开页面管理中的第一个页面。
@@ -1299,7 +1299,6 @@ impl App {
             visible_plugin_pins: Vec::new(),
             #[cfg(feature="sdk-js")]
             pinned_entry_rects: Vec::new(),
-            #[cfg(feature="sdk-js")]
             lyric_control_rects: Vec::new(),
             #[cfg(feature="sdk-js")]
             pinned_return_page: None,
@@ -1335,7 +1334,7 @@ impl App {
             touch_hold_until: 0.0,
             touch_recent_until: 0.0,
             touch_reveal_until: 0.0,
-            touch_dismiss_tap: None,
+            touch_tap: None,
             touch_opened_here: false,
             touch_open_tap_pending: false,
             touch_open_time_pending: false,
@@ -2285,7 +2284,7 @@ impl App {
         if self.open || (!time && !generic) {return;}
         if time {self.touch_open_time_here();} else {self.touch_open_here();}
         // 同一次点击若还捎带一个残留空白点击标记，不能让它当帧把刚展开的岛仔收回去。
-        self.touch_dismiss_tap=None;
+        self.touch_tap=None;
         let _=crate::touch::take_blank_tap();
     }
 
@@ -2305,6 +2304,7 @@ impl App {
 
     /// 点击岛仔显示区域展开、左右滑动切页、上滑收回；分别复用鼠标悬停展开、左右箭头翻页和原有的收起路径。
     fn touch_frame(&mut self,ctx:&egui::Context,env:&Env) {
+        self.touch_tap=None;
         if self.touch_pending.is_empty() {return;}
         if env.screen_locked {
             self.touch_pending.clear();
@@ -2334,7 +2334,7 @@ impl App {
                 self.touch_reveal_until=self.t+TOUCH_HOLD;
                 self.touch_open_here();
                 // 展开这一下不能因为同一次触摸的残留 Tap/空白点击标记而立刻收回。
-                self.touch_dismiss_tap=None;
+                self.touch_tap=None;
                 let _=crate::touch::take_blank_tap();
             }
             return;
@@ -2348,13 +2348,14 @@ impl App {
                 crate::touch::Gesture::Tap(x,y) => {
                     let at=Pos2::new(x,y);
                     if self.open {
-                        self.touch_dismiss_tap=Some(at);
+                        self.touch_tap=Some(at);
                         continue;
                     }
                     if !self.touch_island_at(at) || notice_guard {continue;}
                     if self.module_on(TIME_ISLAND_PAGE) && self.last_time_rect.contains(at) {
                         self.touch_open_time_pending=true;
                     } else {
+                        self.touch_tap=Some(at);
                         self.touch_open_tap_pending=true;
                     }
                     continue;
@@ -3286,6 +3287,11 @@ impl App {
         self.notice_width.target=notice_target;
         if self.compact_notices(){self.notice_width.step(dt);}else{self.notice_width.snap(0.0);self.notice_details=false;}
         self.update_media(env,&ctx);
+        #[cfg(windows)]
+        if self.music_launcher.take_open_failure(&self.media.source) {
+            self.say(crate::tr!("未能唤起当前播放器，请从任务栏或托盘打开", "Open the current player from the taskbar or system tray."));
+            self.toast_below=!self.open;
+        }
         let bell=self.notification_bell().is_some()&&!self.compact_notices();
         self.resident_power=(env.battery,env.charging);
         let mut layout=Layout::new(self.settings.show_battery&&env.battery.is_some(),self.quota_bar_indices().len(),self.media.is_music()&&!bell,self.pomo.running,bell,self.pet_enabled(),self.weather_pill().is_some());
@@ -3643,16 +3649,14 @@ impl App {
         if opening_area_hovered && !page_hover && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.hover_lock = true;
         }
+        let page_hover = page_hover && (self.open || !env.cursor.is_some_and(|point|
+            self.lyric_control_rects.iter().any(|(edge,rect)|*edge==dock && rect.contains(point))));
+        self.lyric_control_rects.clear();
         #[cfg(feature="sdk-js")]
-        let page_hover = page_hover && (self.open
-            || (!env.cursor.is_some_and(|point| self.lyric_control_rects.iter().any(|(edge, rect)| *edge == dock && rect.contains(point)))
-                && (self.pinned_displays.is_empty()
-                    || !env.cursor.is_some_and(|point|self.pinned_entry_rects.iter().any(|(edge,rect)|*edge==dock && rect.contains(point))))));
+        let page_hover = page_hover && (self.open || self.pinned_displays.is_empty()
+            || !env.cursor.is_some_and(|point|self.pinned_entry_rects.iter().any(|(edge,rect)|*edge==dock && rect.contains(point))));
         #[cfg(feature="sdk-js")]
-        {
-            self.pinned_entry_rects.clear();
-            self.lyric_control_rects.clear();
-        }
+        self.pinned_entry_rects.clear();
         let was_open = self.open;
         let mut hotkey_closed = false;
         if env.island_hotkey_pressed && can_keep_hover && !self.is_editing() && !island_prompt_pending {
@@ -3676,7 +3680,6 @@ impl App {
         }
         // 触摸展开后点屏幕空白处：立刻收起；没点空白处则仍由 touch_hold_until 定时收起。
         let blank_touch=crate::touch::take_blank_tap();
-        let dismiss_tap=self.touch_dismiss_tap.take();
         if self.open && !self.hold_open && !editing && (self.t<self.touch_hold_until || self.t<self.touch_recent_until || self.t<self.forced_open_until) {
             // 岛体、通知图标、翻页后保留的滚轮带都算岛的一部分，点在它们上面不算空白处。
             let over_chrome=|c:Pos2| hit.contains(c) || previous_menu.is_some_and(|r|r.contains(c))
@@ -3686,7 +3689,7 @@ impl App {
                 }) || self.notice_details_rect(notice).is_some_and(|r|r.contains(c))
                 || self.page_scroll_area.is_some_and(|r|r.contains(c));
             // 点在窗口透明边里的空白处：抬手时的触点不在岛体/通知上。
-            let outside_tap=dismiss_tap.is_some_and(|p|!over_chrome(p));
+            let outside_tap=self.touch_tap.is_some_and(|p|!over_chrome(p));
             // 点在窗口外的屏幕空白处：原生低层钩子在触摸会话内直接记录；同时保留指针离开的兜底路径。
             let hook_tap=blank_touch;
             if outside_tap || hook_tap {
@@ -5213,6 +5216,23 @@ impl App {
         }
     }
 
+    pub(crate) fn music_cover_button(&mut self,c:&Card,x:f32,y:f32,size:f32,compact:bool,cmds:&mut Vec<Cmd>){
+        if !c.live || c.painter.opacity()<0.95 || self.media.browser_source()
+            || !crate::music_launcher::can_open(&self.media.source){return;}
+        // 来源参与按钮标识，按下后换了播放器就不把松手交给新窗口。
+        let hit=c.hit(x,y,size,size,("music-cover",compact,&self.media.source));
+        // 提示贴着岛的边缘显示，不遮住进度条。实际命中区仍是封面本身。
+        let anchor=Rect::from_x_y_ranges(hit.rect.x_range(),c.painter.clip_rect().y_range());
+        let hit=hit.with_new_rect(anchor)
+            .on_hover_text(crate::tr!("打开当前播放器", "Open current player"))
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if compact {self.lyric_control_rects.push((self.dock(),hit.interact_rect));}
+        if hit.clicked() || hit.enabled() && self.touch_tap.is_some_and(|at|hit.interact_rect.contains(at)) {
+            if compact {self.touch_consume_notice_click();}
+            cmds.push(Cmd::OpenMusicPlayer(self.media.source.clone()));
+        }
+    }
+
     // ---------------------------------------------------------------
     // 顶栏：电池 + 日期 + 时钟。药丸里的电池与时钟会「飞」到顶栏位置（共享元素过渡）。
     // ---------------------------------------------------------------
@@ -5237,6 +5257,9 @@ impl App {
             } else {
                 c.fill(left+12.0,center_y-10.0,20.0,20.0,5.0,theme::CARD);
                 paint::note(&c,left+22.0,center_y,13.0,theme::WHITE);
+            }
+            if !self.open && lyric_alpha>=0.997 && (self.notice.is_none() || self.compact_notices()) {
+                self.music_cover_button(&c,left+12.0,center_y-10.0,20.0,true,cmds);
             }
             let index=lyric.unwrap_or(0);
             let id=egui::Id::new("island-lyric-line");

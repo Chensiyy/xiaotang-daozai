@@ -141,6 +141,7 @@ impl App {
         if glassy {
             c.stroke(44.0,art_y,art_size,art_size,10.0,1.2,Color32::from_white_alpha(70));
         }
+        if song {self.music_cover_button(c,44.0,art_y,art_size,false,cmds);}
 
         let text_x=if with_lyrics {99.0}else{121.0};
         let text_width=if with_lyrics {123.0}else{220.0};

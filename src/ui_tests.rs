@@ -7831,6 +7831,98 @@ fn fluid_music_seek_draws_solid_played_segment(){
 }
 
 #[test]
+fn music_cover_opens_only_the_displayed_player_in_both_layouts(){
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    for (lyrics,source) in [(false,"cloudmusic.exe"),(true,"Tencent.QQMusic")] {
+        let mut h=H::new();h.app.show_lyrics=lyrics;
+        h.media=crate::smtc::NowPlaying{source:source.into(),title:"歌曲".into(),artist:"歌手".into(),playing:true,duration:120.0,..Default::default()};
+        h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);
+        h.cmds.clear();
+        h.click(H::local(145.0,48.0));
+        assert!(h.cmds.is_empty(),"歌名不应唤起播放器");
+        h.click(H::local(66.0,45.0));
+        assert_eq!(h.cmds,[crate::app::Cmd::OpenMusicPlayer(source.into())],"音符占位图也应能打开播放器");
+        assert!(h.app.open && h.app.media.playing);
+    }
+}
+
+#[test]
+fn music_cover_on_lyric_bar_handles_click_before_hover_or_tap_expansion(){
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    for (click_open,touch) in [(false,false),(true,false),(false,true)] {
+        let mut h=H::new();h.app.settings.island_lyrics=true;h.app.settings.expand_on_click=click_open;
+        h.media=crate::smtc::NowPlaying{source:"Spotify.exe".into(),title:"歌曲".into(),artist:"歌手".into(),playing:true,duration:120.0,
+            artwork:Some(std::sync::Arc::new(egui::ColorImage::new([40,32],egui::Color32::BLUE))),..Default::default()};
+        for _ in 0..90 {h.frame(vec![]);}
+        let texture=h.app.music_artwork.as_ref().unwrap().1.id();
+        let center=h.shapes.iter().find_map(|shape|match &shape.shape{
+            egui::Shape::Rect(r) if r.brush.as_ref().is_some_and(|b|b.fill_texture_id==texture)=>Some(r.rect.center()),_=>None,
+        }).expect("歌词条显示专辑封面");
+        h.cmds.clear();
+        if touch {touch_tap(&mut h,9,center);}else{
+            h.hover(center,0.8);
+            assert!(!h.app.open,"悬停在封面上应保留点击目标");
+            h.click(center);
+        }
+        assert_eq!(h.cmds,[crate::app::Cmd::OpenMusicPlayer("Spotify.exe".into())],"点按封面仅唤起一次播放器");
+        assert!(!h.app.open && h.app.media.playing);
+        if !touch {
+            let text=h.hit.center();
+            if click_open {h.click(text);}else{h.hover(text,0.8);}
+            assert!(h.app.open,"歌词区域仍按原有方式展开");
+        }
+    }
+}
+
+#[test]
+fn music_cover_ignores_secondary_click_drag_and_source_switch(){
+    use egui::PointerButton::{Primary,Secondary};
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();h.app.show_lyrics=false;
+    h.media=crate::smtc::NowPlaying{source:"QQMusic.exe".into(),title:"歌曲".into(),artist:"歌手".into(),album:"专辑".into(),playing:true,..Default::default()};
+    let center=H::local(75.0,44.0);
+    h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);
+    h.hover(center,0.1);h.cmds.clear();
+    let button=|pos,button,pressed|egui::Event::PointerButton{pos,button,pressed,modifiers:Default::default()};
+    for pressed in [true,false]{h.frame(vec![button(center,Secondary,pressed)]);}
+    h.frame(vec![button(center,Primary,true)]);
+    let end=H::local(140.0,45.0);
+    h.frame(vec![egui::Event::PointerMoved(end),button(end,Primary,false)]);
+    h.hover(center,0.1);
+    h.frame(vec![button(center,Primary,true)]);
+    h.media.source="SodaMusic.exe".into();
+    h.frame(vec![button(center,Primary,false)]);
+    assert!(h.cmds.is_empty(),"右键、拖出封面和按住时切来源均不应唤起播放器");
+    for source in ["chrome.exe","msedge","",r"C:\Player.exe","https://example.org/Player.exe"] {
+        h.media.source=source.into();h.click(center);
+        assert!(h.cmds.is_empty(),"不应把 {source} 当成播放器");
+    }
+    h.media.source="SodaMusic.exe".into();h.media.playing=false;
+    h.hover(center,0.2);touch_tap(&mut h,10,center);
+    assert_eq!(h.cmds,[crate::app::Cmd::OpenMusicPlayer("SodaMusic.exe".into())],"暂停时轻点封面不要恢复播放");
+}
+
+#[test]
+fn music_cover_in_narrow_taskbar_opens_the_player_without_expanding(){
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=H::new();
+    h.app.settings.dock=crate::model::Dock::Bottom;h.app.settings.taskbar=true;
+    h.app.settings.pet=false;h.app.settings.island_lyrics=true;
+    let bounds=crate::display_layout::Bounds{left:0,top:0,right:1920,bottom:1200};
+    h.app.set_taskbar_slot(Some(taskbar_test_slot(15,235,false)));h.app.update_taskbar_lane(Some(bounds),1.25);
+    h.media=crate::smtc::NowPlaying{source:"kugou".into(),title:"歌曲".into(),artist:"歌手".into(),playing:true,..Default::default()};
+    let mut screen=Rect::NOTHING;
+    for _ in 0..90 {screen=island_drag_frame(&mut h,bounds,1.25,None,None);}
+    let island=h.app.last_island.translate(-screen.min.to_vec2());
+    let center=Some(Pos2::new(island.left()+22.0,island.center().y));
+    h.cmds.clear();
+    for _ in 0..40 {island_drag_frame(&mut h,bounds,1.25,center,None);}
+    for pressed in [true,false]{island_drag_frame(&mut h,bounds,1.25,center,Some(pressed));}
+    assert_eq!(h.cmds,[crate::app::Cmd::OpenMusicPlayer("kugou".into())]);
+    assert!(!h.app.open);
+}
+
+#[test]
 fn music_seek_drag_previews_and_commits_on_release(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     for (source,lyrics) in [("",false),("",true),("cloudmusic.exe",false),("cloudmusic.exe",true),("bodian_pc.exe",false),("bodian_pc.exe",true),("kwmusic.exe",false),("kwmusic.exe",true)] {
