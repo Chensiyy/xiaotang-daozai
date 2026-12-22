@@ -841,8 +841,7 @@ impl App {
                 let copy_id=format!("mail-code-copy:{account}:{uid}");
                 if self.notice_button_clicked(&nc,204.0,20.0,52.0,crate::tr!("复制", "Copy"),&copy_id) {
                     self.notice=None;
-                    self.code_copied(&code);
-                    _cmds.push(Cmd::Copy(code.clone()));
+                    _cmds.push(Cmd::CopyCode(code));
                 }
             }
             return;

@@ -2382,11 +2382,12 @@ fn taskbar_panel_accepts_clicks_when_entered_during_or_after_opening() {
     use crate::display_layout::Bounds;
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let bounds=Bounds{left:0,top:0,right:1920,bottom:1200};
-    for (ppp,height,right) in [(1.0,40,true),(1.25,60,false)] {
+    for (ppp,height,right,click) in [(1.0,40,true,false),(1.25,60,false,false),(1.5,60,true,true)] {
         for late in [true,false] {
             let mut h=H::new();
             h.app.settings.dock=crate::model::Dock::Bottom;
             h.app.settings.taskbar=true;
+            h.app.settings.expand_on_click=click;
             let mut slot=taskbar_test_slot(620,1320,right);
             slot.bar.top=bounds.bottom-height;
             h.app.set_taskbar_slot(Some(slot));
@@ -2395,6 +2396,13 @@ fn taskbar_panel_accepts_clicks_when_entered_during_or_after_opening() {
             for _ in 0..90 {screen=island_drag_frame(&mut h,bounds,ppp,None,None);}
             let entry=h.app.last_island.center()-screen.min.to_vec2();
             let bar_top=slot.bar.top as f32/ppp;
+            if click {
+                for _ in 0..90 {island_drag_frame(&mut h,bounds,ppp,Some(entry),None);}
+                assert!(!h.app.open,"点击模式不应因鼠标经过任务栏而展开");
+                for pressed in [true,false] {
+                    island_drag_frame(&mut h,bounds,ppp,Some(entry),Some(pressed));
+                }
+            }
             for _ in 0..120 {
                 let pos=if !late && h.app.open {Pos2::new(entry.x,bar_top-24.0)}else{entry};
                 island_drag_frame(&mut h,bounds,ppp,Some(pos),None);
@@ -4349,6 +4357,28 @@ fn wide_minimal_hover_leaves_the_surrounding_click_area_untouched() {
 }
 
 #[test]
+fn minimal_pill_releases_the_title_bar_and_restores_the_gap_on_expansion() {
+    use crate::model::{Dock,IslandShape};
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    for dock in [Dock::Top,Dock::Bottom,Dock::Left,Dock::Right] {
+        let mut h=H::new();
+        h.app.settings.dock=dock;
+        h.app.settings.island_shape=IslandShape::Pill;
+        h.app.settings.minimal=true;
+        for _ in 0..80 {side_frame_with(&mut h,None);}
+        let out=side_frame_with(&mut h,None);
+        assert!(h.app.side_gap()<0.05,"{dock:?} 极简细线不能保留普通胶囊的悬空间距");
+        if dock==Dock::Top {assert!(out.hit.bottom()<=crate::app::BAR_H_MIN+0.1,"不应挡住标题栏的点击");}
+        for _ in 0..90 {side_frame_with(&mut h,Some(out.hit.center()));}
+        assert!(h.app.open,"{dock:?} 贴边后仍应悬停展开");
+        assert_eq!(h.app.side_gap(),crate::app::PILL_GAP);
+        h.app.settings.minimal=false;
+        for _ in 0..80 {side_frame_with(&mut h,None);}
+        assert_eq!(h.app.side_gap(),crate::app::PILL_GAP);
+    }
+}
+
+#[test]
 fn wide_minimal_hover_reaches_the_screen_edge_and_nearby_tabs_on_each_dock() {
     use crate::model::{Dock,IslandShape};
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
@@ -6000,7 +6030,7 @@ fn alphabetic_mail_codes_reach_the_card_without_changing_case() {
         assert!(text.galley.size().x<=120.5,"最长字母码不能挤入邮件列表：{}",text.galley.size().x);
         if value=="AbCdEf"{assert!(text.galley.job.sections.iter().any(|s|s.format.font_id.size>=23.0));}
         h.cmds.clear();h.click(H::local(60.0,70.0));
-        assert!(h.cmds.iter().any(|c|matches!(c,crate::app::Cmd::Copy(copied) if copied==value)));
+        assert!(h.cmds.iter().any(|c|matches!(c,crate::app::Cmd::CopyCode(copied) if copied==value)));
         h.t+=61.0;h.frame(vec![]);
         assert!(!h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()==value)));
     }
@@ -6022,7 +6052,7 @@ fn regression_microsoft_traditional_mail_creates_code_card() {
         h.app.show_page(5);h.hover(H::local(300.0,70.0),1.0);
         assert!(h.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(t) if t.galley.text()=="431872"&&t.galley.job.sections.iter().any(|s|s.format.font_id.size>=23.0))),"新收到的繁体验证码应出现在大卡里");
         h.cmds.clear();h.click(H::local(60.0,70.0));
-        assert!(h.cmds.iter().any(|cmd|matches!(cmd,crate::app::Cmd::Copy(value) if value=="431872")),"大卡应支持点击复制");
+        assert!(h.cmds.iter().any(|cmd|matches!(cmd,crate::app::Cmd::CopyCode(value) if value=="431872")),"大卡应支持点击复制");
         h.t+=61.0;h.frame(vec![]);
         assert!(!h.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(t) if t.galley.text()=="431872")),"繁体验证码同样应按隐私设置自动隐藏");
     }
@@ -6097,10 +6127,23 @@ fn mail_page_shows_code_and_copies_on_click() {
     h.hover(H::local(300.0, 60.0), 0.4);
     h.click(H::local(60.0, 70.0));
     assert!(
-        h.cmds.iter().any(|c| matches!(c, crate::app::Cmd::Copy(t) if t == "482913")),
+        h.cmds.iter().any(|c| matches!(c, crate::app::Cmd::CopyCode(t) if t == "482913")),
         "点验证码应复制: {:?}",
         h.cmds
     );
+    h.cmds.clear();
+    h.click_text("点击复制");
+    assert!(h.cmds.iter().any(|c| matches!(c, crate::app::Cmd::CopyCode(t) if t == "482913")),
+        "点卡片下方的文字也应复制验证码");
+    h.app.code_copy_result(false);
+    assert_eq!(h.app.toast.as_ref().unwrap().0,"复制失败，请重试");
+    assert!(h.app.toast_below);
+    h.t+=301.0;
+    h.cmds.clear();
+    h.frame(vec![]);
+    assert!(!h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="点击复制")));
+    h.click(H::local(60.0,108.0));
+    assert!(!h.cmds.iter().any(|c|matches!(c,crate::app::Cmd::CopyCode(_))),"验证码隐藏后不能点原位置复制");
 }
 
 #[test]
@@ -6125,7 +6168,7 @@ fn mail_code_banner_copies_and_restores_the_avoidance_strip() {
     assert!(h.app.alerts.iter().all(|alert| !alert.body.contains("482731")));
 
     h.click_text("复制");
-    assert!(h.cmds.iter().any(|cmd| matches!(cmd, crate::app::Cmd::Copy(value) if value == "482731")));
+    assert!(h.cmds.iter().any(|cmd| matches!(cmd, crate::app::Cmd::CopyCode(value) if value == "482731")));
     h.frame(vec![]);
     assert!(!mail_code_banner_visible(&h));
     assert!(h.hit.height() < 10.0, "点击复制后立即恢复细线的点击范围");
@@ -6807,7 +6850,11 @@ fn mascot_stays_beside_the_clock_and_all_resident_components(){
     assert!((h.app.current_width()-width-44.0).abs()<0.1,"岛仔应有独立常驻位置");
     assert_eq!(h.quota_centers().len(),5,"五个常驻账号均显示额度环");
     assert!(h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="09:41")),"岛仔与时钟共存");
-    assert!(h.shapes.iter().filter(|s|matches!(&s.shape,egui::Shape::Path(p) if p.points.len()==13 && (p.stroke.width-3.6).abs()<0.01)).count()>=2,"没有闲置或悬停也应显示眼睛");
+    let eyes=h.shapes.iter().filter_map(|s|match &s.shape {
+        egui::Shape::Rect(r) if (r.rect.width()-3.6).abs()<0.01 && r.rect.height()>=3.6 && r.fill.a()>0=>Some(r.rect.center().x),
+        _=>None,
+    }).collect::<Vec<_>>();
+    assert!(eyes.windows(2).any(|p|(p[1]-p[0]-11.2).abs()<0.01),"没有闲置或悬停也应显示两只眼睛");
 }
 
 #[test]
@@ -9610,7 +9657,10 @@ fn code_copy_confirmation_stays_below_the_island_and_does_not_capture_hover() {
         if detail {h.app.mail.open_uid=Some(("a@qq.com".into(),42));}
         h.app.show_page(5);h.hover(H::local(300.0,60.0),4.2);
         let copy=H::local(80.0,if detail{212.0}else{70.0});
-        h.click(copy);h.hover(copy,0.35);
+        h.click(copy);
+        assert!(h.cmds.contains(&crate::app::Cmd::CopyCode("482913".into())));
+        h.app.code_copy_result(true);
+        h.hover(copy,0.35);
         let confirmation=|h:&H|h.shapes.iter().find_map(|shape|match &shape.shape {
             egui::Shape::Text(text) if text.galley.text()=="验证码已复制"=>Some(text.visual_bounding_rect()),_=>None,
         });
@@ -9873,6 +9923,42 @@ fn reminder_picker_rejects_past_time_and_cancel_preserves_the_task(){
 }
 
 #[test]
+fn mail_reader_opens_only_the_receiving_providers_webmail_home() {
+    use crate::mail::{Account, Provider};
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = H::new();
+    h.ctx.set_embed_viewports(true);
+    let mut item = mail_code_banner_item(7);
+    item.html = r#"<img src="https://example.com/tracking.png">"#.into();
+    h.app.mail.accounts = vec![
+        Account { email:"other@qq.com".into(), provider:Provider::Qq, custom:None, enabled:true, use_windows_proxy:false },
+        Account { email:item.account.clone(), provider:Provider::Gmail, custom:None, enabled:true, use_windows_proxy:false },
+    ];
+    h.app.mail.reading = Some(item);
+    let render = |h: &mut H, events| {
+        h.t += 1.0/60.0;
+        let raw = egui::RawInput { screen_rect:Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(500.0,380.0))),
+            time:Some(h.t), events, focused:true, ..Default::default() };
+        let out = h.ctx.run(raw, |ctx| h.app.mail_reader_ui(ctx));
+        out.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) if t.galley.text()=="打开网页邮箱" => Some(t.visual_bounding_rect().center()),
+            _ => None,
+        })
+    };
+    render(&mut h, vec![]);
+    let pos = render(&mut h, vec![]).expect("全文窗口应提供网页邮箱入口");
+    assert!(!h.app.pending.iter().any(|cmd| matches!(cmd,crate::app::Cmd::OpenUrl(_))));
+    for pressed in [true,false] {
+        render(&mut h, vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
+            pos, button:egui::PointerButton::Primary, pressed, modifiers:Default::default(),
+        }]);
+    }
+    assert!(h.app.pending.iter().any(|cmd| matches!(cmd,crate::app::Cmd::OpenUrl(url) if url=="https://mail.google.com/")));
+    h.app.mail.accounts[1].provider = Provider::Custom;
+    assert!(render(&mut h, vec![]).is_none());
+}
+
+#[test]
 fn full_mail_reader_keeps_the_entire_body_and_scrolls_independently(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
     let body=format!("开头：这是第一段。\n\n{}\n最后一段：全文结束", "这是一段需要阅读的完整邮件正文。\n\n".repeat(200));
@@ -9921,6 +10007,7 @@ fn mail_reader_rich_html_gallery(){
         <hr>
         <p>感谢支持 · <a href="https://example.com/orders">查看订单详情</a></p>
     </body></html>"#;
+    h.app.mail.accounts=vec![crate::mail::Account{email:"reader@example.com".into(),provider:crate::mail::Provider::Gmail,custom:None,enabled:true,use_windows_proxy:false}];
     h.app.mail.reading=Some(crate::mail::Item{received_unix:None,account:"reader@example.com".into(),from:"通知中心".into(),
         subject:"订单 A20261107 已确认".into(),time:"11-07 09:41".into(),code:None,
         html:html.into(),
@@ -10631,7 +10718,7 @@ fn mailbox_large_code_card_preserves_copy_and_identifies_source(){
     h.app.show_page(5);h.hover(H::local(200.0,90.0),1.0);
     assert!(h.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(t) if t.galley.text()=="GitHub")));
     h.cmds.clear();h.click(H::local(60.0,70.0));
-    assert!(h.cmds.iter().any(|cmd|matches!(cmd,crate::app::Cmd::Copy(value) if value=="274630")));
+    assert!(h.cmds.iter().any(|cmd|matches!(cmd,crate::app::Cmd::CopyCode(value) if value=="274630")));
     assert!(h.app.mail.open_uid.is_none(),"复制验证码不能误开邮件详情");
     assert_eq!(h.app.expanded_height(),PH,"邮箱沿用录屏里的面板尺寸");
 }
@@ -12489,7 +12576,7 @@ fn side_dock_gallery(){
     shoot_side(&mut h,&mut r,&dest,"side-left-glass-busy",60,away);
     shoot_side(&mut h,&mut r,&dest,"side-left-glass-open",70,Some(Pos2::new(8.0,hgt/2.0)));
     shoot_side(&mut h,&mut r,&dest,"side-left-glass-closed",120,away);
-    h.app.code_copied("1");
+    h.app.code_copy_result(true);
     shoot_side(&mut h,&mut r,&dest,"side-left-toast",20,away);
     SIDE_MUSIC.store(false,std::sync::atomic::Ordering::Relaxed);
     let mut h=H::new();let mut r=feature_raster_sized(w,hgt);
@@ -12977,6 +13064,33 @@ fn qq_unknown_notice_can_close_without_dismissing_a_bound_account(){
     for _ in 0..45{h.frame(vec![]);}
     h.click_text("关闭");h.frame(vec![]);
     assert_eq!(h.app.pending_messengers,[b]);
+}
+
+#[test]
+fn right_click_clears_only_the_selected_qq_reminder_after_the_banner_expires(){
+    use crate::app::{Cmd,Messenger,Unread};
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    for expanded in [false,true] {
+        let mut h=H::new();h.app.settings.read_notifications=true;
+        h.app.receive_notification("QQ".into(),"QQ".into(),"未确认账号".into());
+        let known=Unread{source:Messenger::Qq,pid:200,window:22};
+        if expanded {h.app.receive_notification_from("QQ".into(),"QQ".into(),"另一账号".into(),Some(known));}
+        h.frame(vec![]);
+        for _ in 0..2 {h.t+=5.0;h.frame(vec![]);}
+        for _ in 0..60 {h.frame(vec![]);}
+        assert!(h.app.notice.is_none());
+        if expanded {h.hover(Pos2::new(WIN_W/2.0,12.0),1.4);}
+        let id=egui::Id::new(("card",true,Messenger::Qq.name()));
+        let pos=h.ctx.read_response(id).unwrap().rect.center();
+        h.cmds.clear();
+        h.hover(pos,0.08);
+        assert!(h.ctx.read_response(id).is_some_and(|response|response.hovered()));
+        for pressed in [true,false] {
+            h.frame(vec![egui::Event::PointerButton{pos,button:egui::PointerButton::Secondary,pressed,modifiers:Default::default()}]);
+        }
+        assert!(!h.cmds.iter().any(|cmd|matches!(cmd,Cmd::ViewMessenger(_))));
+        assert_eq!(h.app.pending_messengers,if expanded {vec![known]} else {vec![]});
+    }
 }
 
 #[test]

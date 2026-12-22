@@ -167,11 +167,27 @@ impl Account {
         self.provider != Provider::Microsoft && self.use_windows_proxy
     }
 
-    pub(crate) fn requires_microsoft_oauth(&self)->bool {
+    fn personal_microsoft_address(&self) -> bool {
         let email=self.email.trim().to_ascii_lowercase();
         let domain=email.rsplit_once('@').map(|(_,domain)|domain).unwrap_or("");
+        matches!(domain,"outlook.com"|"hotmail.com"|"live.com"|"msn.com")
+    }
+
+    pub(crate) fn webmail_home(&self) -> Option<&'static str> {
+        if self.custom.is_some() { return None; }
+        match self.provider {
+            Provider::Qq | Provider::Mail163 | Provider::Mail126 | Provider::Exmail => Some(self.provider.setup_link().1),
+            Provider::ICloud => Some("https://www.icloud.com/mail/"),
+            Provider::Gmail => Some("https://mail.google.com/"),
+            Provider::Microsoft if self.personal_microsoft_address() => Some("https://outlook.live.com/mail/"),
+            Provider::Microsoft => Some("https://outlook.office.com/mail/"),
+            Provider::Custom => None,
+        }
+    }
+
+    pub(crate) fn requires_microsoft_oauth(&self)->bool {
         self.provider==Provider::Microsoft
-            || matches!(domain,"outlook.com"|"hotmail.com"|"live.com"|"msn.com")
+            || self.personal_microsoft_address()
             || self.provider==Provider::Custom && self.custom.as_ref().is_some_and(|custom|{
                 matches!(custom.host.trim().to_ascii_lowercase().as_str(),
                     "outlook.office365.com"|"imap-mail.outlook.com"|"outlook.live.com"|"imap.outlook.com")
@@ -1806,6 +1822,25 @@ END:VCALENDAR\r\n";
         assert!(meeting_of(all_day).unwrap().all_day);
         assert!(meeting_of("").is_none());
         assert!(meeting_of("会议时间：10月30日 14:30").is_none());
+    }
+
+    #[test]
+    fn webmail_home_uses_only_known_mail_sites() {
+        for (provider,email,expected) in [
+            (Provider::Qq,"a@qq.com","https://mail.qq.com/"),
+            (Provider::Mail163,"a@163.com","https://mail.163.com/"),
+            (Provider::Mail126,"a@126.com","https://mail.126.com/"),
+            (Provider::Exmail,"a@example.com","https://exmail.qq.com/"),
+            (Provider::Gmail,"a@gmail.com","https://mail.google.com/"),
+            (Provider::ICloud,"a@icloud.com","https://www.icloud.com/mail/"),
+            (Provider::Microsoft,"A@HOTMAIL.COM","https://outlook.live.com/mail/"),
+            (Provider::Microsoft,"a@example.com","https://outlook.office.com/mail/"),
+        ] {
+            let mut account=Account{email:email.into(),provider,custom:None,enabled:true,use_windows_proxy:false};
+            assert_eq!(account.webmail_home(),Some(expected));
+            account.custom=Some(CustomImap::default());
+            assert!(account.webmail_home().is_none());
+        }
     }
 
     #[test]

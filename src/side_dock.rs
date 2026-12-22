@@ -103,7 +103,10 @@ impl App {
             let resting = (lane.height - self.h.pos.min(lane.height)) / 2.0;
             return crate::anim::lerp(resting, lane.height + PILL_GAP, self.taskbar_lift.pos);
         }
-        if self.settings.island_shape == IslandShape::Pill { PILL_GAP } else { 0.0 }
+        if self.settings.island_shape != IslandShape::Pill { return 0.0; }
+        // 极简细线贴边，随岛体展开逐渐恢复胶囊间距，给窗口标题和标签页让出空间。
+        let thickness=if self.side() {self.w.pos} else {self.h.pos};
+        PILL_GAP * crate::anim::smoothstep(BAR_H_MIN,crate::app::BAR_H,thickness)
     }
 
     /// 宽 `w`、高 `h` 的岛体在画布 `win` 里的位置：上下停靠水平居中贴边，

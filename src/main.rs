@@ -1456,6 +1456,15 @@ impl eframe::App for Shell {
                     self.volume_quiet=PollClock::now();
                 },
                 Cmd::Copy(text)=>{ctx.copy_text(text);self.app.say(daozai::tr!("已复制", "Copied"));},
+                Cmd::CopyCode(code)=>{
+                    #[cfg(windows)]
+                    let copied=clipboard_win::Clipboard::new_attempts(10)
+                        .and_then(|_clipboard|clipboard_win::raw::set_string(&code)).is_ok();
+                    #[cfg(not(windows))]
+                    let copied={ctx.copy_text(code);true};
+                    self.app.code_copy_result(copied);
+                    ctx.request_repaint();
+                }
                 Cmd::PlayReminderSound=>{
                     #[cfg(windows)] daozai::tray::play_health_sound();
                 },

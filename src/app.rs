@@ -241,6 +241,14 @@ pub(crate) const UNREAD_SLOT: f32 = 36.0;
 /// 收起时两个来源图标的间距：并排各占一格，不叠放。
 fn unread_step(_horizontal: bool) -> f32 { 22.0 }
 
+fn unread_hint(unread:Unread,name:&str)->String {
+    if unread.source.adapter().dismiss_unread {
+        crate::tr!("查看{name} · 右键关闭提醒", "Open {name} · Right-click to dismiss";)
+    } else {
+        crate::tr!("查看{name}", "Open {name}";)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotificationSound { Silent, System, Health }
 
@@ -258,6 +266,7 @@ pub enum Cmd {
     Focus,
     Reveal(PathBuf),
     Copy(String),
+    CopyCode(String),
     Notify(String, String, NotificationSound),
     PlayReminderSound,
     RequestNotifications,
@@ -585,7 +594,7 @@ impl Pomo {
     }
 }
 
-/// 本地歌词（酷狗、汽水）每 5 秒复查，最多约 1 分钟；网络失败每 30 秒重试，最多约 5 分钟。手动点重试会重新计数。
+/// 本地歌词每 5 秒复查，最多约 1 分钟；网络失败每 30 秒重试，最多约 5 分钟。手动点重试会重新计数。
 const NATIVE_RETRIES:u32=12;
 const NETWORK_RETRIES:u32=10;
 
@@ -649,7 +658,7 @@ fn song_change(previous:&LyricSong,media:&NowPlaying)->SongChange {
 /// 等待旧请求结束后再发起的在线查询（同一时间只保留一个网络线程）。
 pub(crate) struct LyricsJob {
     source:String,title:String,artist:String,duration:f64,song_id:Option<u64>,
-    cached:Option<lyrics::Lyrics>,native_only:bool,manual:bool,
+    cached:Option<lyrics::Lyrics>,native_only:Option<lyrics::PlayerCache>,manual:bool,
 }
 
 #[derive(Default)]
@@ -664,7 +673,7 @@ pub(crate) struct LyricsState {
     pub loading: bool,
     pub error: Option<lyrics::FetchError>,
     pub retry_at: Option<f64>,
-    /// 发起本次查询时已知的歌曲 ID；之后才拿到 ID 且还没有同步歌词时，按 ID 再查一次。
+    /// 查询时已知的歌曲 ID；稍后补全时可用于找本机缓存或补查缺失的歌词。
     pub song_id: Option<u64>,
     /// 同一首歌已自动重试的次数；达到上限后停止，避免整首歌期间反复读盘或联网。
     pub attempts: u32,
@@ -1544,8 +1553,8 @@ impl App {
         self.toast_below = true;
     }
 
-    pub(crate) fn code_copied(&mut self, _code:&str) {
-        self.say(crate::tr!("验证码已复制", "Code copied"));
+    pub fn code_copy_result(&mut self, copied:bool) {
+        self.say(if copied {crate::tr!("验证码已复制", "Code copied")} else {crate::tr!("复制失败，请重试", "Couldn't copy. Try again.")});
         self.toast_below = true;
     }
 
@@ -3346,9 +3355,10 @@ impl App {
                 if self.settings.sound && !self.settings.system_notify && alert.can_chime() {
                     self.pending.push(Cmd::PlayReminderSound);
                 }
-                // 展开时没有横幅，健康提醒沿用面板内提示，不暂停其他通知的计时。
-                if self.open && alert.health().is_some() {
-                    self.say(Self::notification_title(&alert.title).to_owned());
+                // 展开时没有横幅，只显示内置提醒标题，避免泄露邮件、会议和待办正文。
+                if self.open && alert.source==crate::extras::AlertSource::Internal && !alert.is_hud()
+                    && alert.title!="专注计时" {
+                    self.say(alert.display_title().to_owned());
                 }
             }
         }
@@ -4658,6 +4668,7 @@ impl App {
                 }
             }
         }
+        let mut dismiss=None;
         for i in 0..self.pending_messengers.len() {
             let u=self.pending_messengers[i];
             let cy=2.0+slot*((i+focus) as f32+0.5)-self.messenger_scroll;
@@ -4672,8 +4683,9 @@ impl App {
             }
             let name=if u.unidentified(){crate::tr!("{} · 账号未确认", "{} · Account unconfirmed";u.source.name())}
                 else{match self.unread_tag(i){Some(n)=>crate::tr!("{} · 账号 {n}", "{} · Account {n}";u.source.name()),None=>u.source.name().to_string()}};
-            let button=inner.hit(0.0,cy-slot/2.0,UNREAD_W,slot,self.unread_id(i)).on_hover_text(crate::tr!("查看{name}", "Open {name}";));
+            let button=inner.hit(0.0,cy-slot/2.0,UNREAD_W,slot,self.unread_id(i)).on_hover_text(unread_hint(u,&name));
             if button.clicked(){cmds.push(Cmd::ViewMessenger(u));}
+            if u.source.adapter().dismiss_unread && button.secondary_clicked(){dismiss=Some(u);}
         }
         let health=self.health_badges();
         let health_offset=focus+self.pending_messengers.len();
@@ -4690,6 +4702,7 @@ impl App {
                 self.confirm_health_reminder(kind);
             }
         }
+        if let Some(u)=dismiss{self.discard_unread(u);}
         if max_scroll>0.0 {
             // 还有没露出的图标：上下边缘各一条淡淡的指示。
             let ink=paint::alpha(theme::WHITE,0.35);
@@ -4732,8 +4745,9 @@ impl App {
         let (w,h)=if horizontal {(messenger_length,BAR_H)}else{(32.0,messenger_length)};
         if count==1 {
             let u=self.pending_messengers[0];
-            let button=c.hit(0.0,0.0,w,h,u.source.name()).on_hover_text(crate::tr!("查看{}", "Open {}";u.source.name()));
+            let button=c.hit(0.0,0.0,w,h,u.source.name()).on_hover_text(unread_hint(u,u.source.name()));
             if button.clicked(){cmds.push(Cmd::ViewMessenger(u));}
+            if u.source.adapter().dismiss_unread && button.secondary_clicked(){self.discard_unread(u);}
         }else if count>1 {
             let button=c.hit(0.0,0.0,w,h,"messenger-stack").on_hover_text(crate::tr!("{count} 条未读 · 展开挑选", "Unread: {count} · Expand to choose";));
             if button.clicked(){self.reveal_unread();}
@@ -6530,7 +6544,7 @@ impl App {
         if np.title.is_empty(){self.ly=LyricsState::default();return;}
         let key = format!("{}|{}|{:.0}", np.title, np.artist, np.duration);
         let id_arrived=key==self.ly.key && !self.ly.loading && self.ly.song_id.is_none() && np.song_id.is_some()
-            && !self.ly.lyrics.as_ref().is_some_and(|lyrics|lyrics.synced);
+            && (np.source.eq_ignore_ascii_case("bodian_pc.exe") || !self.ly.lyrics.as_ref().is_some_and(|lyrics|lyrics.synced));
         if key != self.ly.key {
             let change=self.ly.song.as_ref().map_or(SongChange::Different,|song|song_change(song,np));
             let synced=self.ly.lyrics.as_ref().is_some_and(|lyrics|lyrics.synced);
@@ -6566,7 +6580,9 @@ impl App {
                         self.ly.lyrics = Some(l);
                     },
                     Err(error) => {
-                        let native=lyrics::is_soda(&self.media.source) || self.media.source.to_ascii_lowercase().contains("kugou") && error==lyrics::FetchError::NotFound;
+                        let np=&self.media;
+                        let native=lyrics::is_soda(&np.source) || error==lyrics::FetchError::NotFound
+                            && lyrics::PlayerCache::for_song(&np.source,&np.artist,np.song_id).is_some();
                         if native {if self.ly.attempts<NATIVE_RETRIES{self.ly.retry_at=Some(self.t+5.0);}}
                         else if matches!(error,lyrics::FetchError::Unavailable(_)|lyrics::FetchError::InvalidResponse(_)) && self.ly.attempts<NETWORK_RETRIES {self.ly.retry_at=Some(self.t+30.0);}
                         self.ly.error = Some(error);
@@ -6581,18 +6597,18 @@ impl App {
     /// `keep`：同一首歌信息补全时继续显示的歌词；`retry`：同一首歌的定时重试或补到歌曲 ID。
     fn start_lyrics(&mut self,key:String,keep:Option<lyrics::Lyrics>,retry:bool) {
         let np=&self.media;
-        let kugou=np.source.to_ascii_lowercase().contains("kugou");
-        let native_only=retry && kugou && self.ly.error==Some(lyrics::FetchError::NotFound);
-        let cached=if retry && kugou {self.ly.lyrics.take()}else{None};
+        let cache=lyrics::PlayerCache::for_song(&np.source,&np.artist,np.song_id);
+        let cached=if retry && cache.is_some() {self.ly.lyrics.take()}else{None};
+        let native_only=cache.filter(|_|retry && self.ly.error==Some(lyrics::FetchError::NotFound));
         let attempts=if retry {self.ly.attempts.saturating_add(1)}else{0};
         let manual=self.ly.manual_retry;
         let shown=cached.clone().or(keep);
-        self.ly = LyricsState { key, loading: shown.is_none() && !native_only, lyrics:shown,
-            error:native_only.then_some(lyrics::FetchError::NotFound), song_id:np.song_id, attempts,
+        self.ly = LyricsState { key, loading: shown.is_none() && native_only.is_none(), lyrics:shown,
+            error:native_only.as_ref().map(|_|lyrics::FetchError::NotFound), song_id:np.song_id, attempts,
             song:Some(LyricSong::of(np)), ..Default::default() };
         let (source, title, artist, dur) = (np.source.clone(), np.title.clone(), np.artist.clone(), np.duration);
         let song_id=np.song_id;
-        if kugou || lyrics::is_soda(&source) {
+        if source.to_ascii_lowercase().contains("kugou") || lyrics::is_soda(&source) {
             let (tx,rx)=std::sync::mpsc::sync_channel(1);self.ly.native_rx=Some(rx);
             let (source,title,artist)=(source.clone(),title.clone(),artist.clone());
             let native=crate::resources::NATIVE_LYRICS.spawn(move ||{
@@ -6636,8 +6652,8 @@ impl App {
         self.ly.rx = Some(rx);
         self.ly_worker=lease.spawn(move || {
             let LyricsJob{source,title,artist,duration,song_id,cached,native_only,manual}=job;
-            let result=if native_only {
-                lyrics::kugou_cache::read(&title,&artist,duration).map(|lyrics|(lyrics,false)).ok_or(lyrics::FetchError::NotFound)
+            let result=if let Some(cache)=native_only {
+                cache.read(&title,&artist,duration).map(|lyrics|(lyrics,false)).ok_or(lyrics::FetchError::NotFound)
             }else{lyrics::fetch_for_display_with(&source, &title, &artist, duration, song_id, cached, manual)};
             let _ = tx.send(result);
         });
