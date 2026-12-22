@@ -1285,6 +1285,7 @@ fn v0649_settings_and_mail_accounts_survive_upgrade(){
     crate::mail::save_accounts(&accounts);assert_eq!(crate::mail::load_accounts(),accounts);
 }
 
+#[test]
 fn editing_local_calendar_clears_outdated_reminders() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     for reschedule in [false,true] {
