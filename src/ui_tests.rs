@@ -7908,6 +7908,58 @@ fn music_cover_opens_only_the_displayed_player_in_both_layouts(){
     }
 }
 
+#[cfg(feature="sdk-js")]
+#[test]
+fn music_bar_spectrum_and_skip_buttons_dispatch_separate_commands(){
+    use crate::{app::Cmd, smtc::Transport};
+    let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    for (mode,visibility) in [("prev_next","always"),("prev_next","hover"),("prev_play_next","hover"),("prev_play_next","always")] {
+        let mut h=H::new();
+        let dir=crate::model::config_dir().join("music-bar-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path=dir.join("plugin.json");
+        std::fs::write(&path,include_bytes!("../spike/examples/music-bar/plugin.json")).unwrap();
+        std::fs::write(dir.join("music-bar.json"),serde_json::json!({
+            "version":1,"spectrum":{"style":"wave"},"controls":{"mode":mode,"visibility":visibility}
+        }).to_string()).unwrap();
+        std::fs::write(dir.join("cover.png"),include_bytes!("../spike/examples/music-bar/cover.png")).unwrap();
+        h.app.plugins.install(&path).unwrap();
+        h.app.plugins.enable("example.music-bar",true).unwrap();
+        h.app.settings.island_lyrics=true;
+        h.app.settings.pet=false;
+        h.media=crate::smtc::NowPlaying{source:"cloudmusic.exe".into(),title:"漫长的夏日午后风吹过山间小路带着远方的消息".into(),artist:"歌手".into(),playing:true,duration:120.0,..Default::default()};
+        for _ in 0..90 {h.frame(vec![]);}
+        let button=|h:&H,id:&str|h.ctx.read_response(egui::Id::new(("card",true,id))).map(|r|r.rect.center());
+        let spectrum=Pos2::new(h.app.last_island.right()-24.0,h.app.last_island.center().y);
+        h.cmds.clear();
+        if mode=="prev_next" && visibility=="hover" {
+            h.click(spectrum);
+            assert_eq!(h.cmds,[Cmd::Media(Transport::Toggle)],"切歌键淡入时频谱也应响应");
+            h.cmds.clear();
+        }
+        // 常驻三键的频谱只作展示，直接移向独立的播停键。
+        h.hover(button(&h,"lyric-bar-play").unwrap_or(spectrum),0.6);
+        let prev=button(&h,"lyric-bar-prev").expect("切歌键应保持可见");
+        let text=h.shapes.iter().find_map(|s|match &s.shape {
+            egui::Shape::Text(t) if t.galley.text().starts_with("漫长")=>Some(t.visual_bounding_rect()),_=>None,
+        }).expect("长歌名可见");
+        assert!(text.right()<prev.x-9.0,"切歌键不能遮挡歌名");
+        let toggle=if mode=="prev_next" {spectrum} else {button(&h,"lyric-bar-play").expect("三键模式显示播停键")};
+        h.click(toggle);
+        assert_eq!(h.cmds,[Cmd::Media(Transport::Toggle)],"{visibility} {mode} 应只播停一次");
+        for (id,action) in [("lyric-bar-prev",Transport::Prev),("lyric-bar-next",Transport::Next)] {
+            let pos=button(&h,id).expect("悬停后显示切歌键");
+            h.cmds.clear();
+            h.hover(pos,0.5);
+            h.click(pos);
+            assert_eq!(h.cmds,[Cmd::Media(action)]);
+            assert!(!h.app.open);
+        }
+        h.hover(Pos2::new(5.0,300.0),0.5);
+        assert_eq!(button(&h,"lyric-bar-prev").is_some(),visibility=="always");
+    }
+}
+
 #[test]
 fn music_cover_on_lyric_bar_handles_click_before_hover_or_tap_expansion(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
