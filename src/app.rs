@@ -2844,7 +2844,7 @@ impl App {
         let lyrics=self.ly.lyrics.as_ref().filter(|lyrics|!limited && lyric_key_matches(&self.ly.key,&self.media)
             && lyrics.synced && lyrics.lines.iter().any(|line|!line.text.trim().is_empty()));
         let title=lyrics.is_none();
-        let wrap=self.lyric_base_width()-80.0;
+        let wrap=self.lyric_base_width()-80.0-self.music_bar_spacing().1;
         let text=if let Some((_,line))=current {line}
             else if let Some(lyrics)=lyrics {
                 if lyrics.index_at(self.lyric_position()).is_none() {crate::tr!("前奏", "Intro")}
@@ -2963,14 +2963,21 @@ impl App {
     pub(crate) fn pet_enabled(&self)->bool {self.settings.pet && !self.effective_minimal() && !self.side()}
     pub(crate) fn pet_space(&self)->f32 {if self.pet_enabled(){44.0}else{0.0}}
     fn lyric_focus_space(&self)->f32 {if self.pomo.running{crate::focus_bar::LYRIC_WIDTH+10.0}else{0.0}}
-    fn music_bar_extra_width(&self)->f32 {
+    // 分别计算歌词条增加的宽度和悬停按钮在条内占用的宽度，避免压住长歌词。
+    fn music_bar_spacing(&self)->(f32,f32) {
         #[cfg(feature="sdk-js")]
-        if let Some((_, cfg)) = self.plugins.active_music_bar() {
-            return cfg.extra_bar_width();
+        if let Some((_,cfg))=self.plugins.active_music_bar() {
+            use crate::music_bar::{ControlsVisibility::Hover,QuickControls};
+            let inset=match (cfg.controls,cfg.visibility) {
+                (QuickControls::PrevNext,Hover)=>cfg.controls_width()+6.0,
+                (QuickControls::PrevPlayNext,Hover)=>cfg.controls_width()-cfg.spectrum_width(),
+                _=>0.0,
+            };
+            return (cfg.extra_bar_width(),inset);
         }
-        0.0
+        (0.0,0.0)
     }
-    fn lyric_extra_width(&self)->f32 {(if self.pet_enabled(){48.0}else{0.0})+self.music_bar_extra_width()+self.lyric_focus_space()}
+    fn lyric_extra_width(&self)->f32 {(if self.pet_enabled(){48.0}else{0.0})+self.music_bar_spacing().0+self.lyric_focus_space()}
     /// 封面、歌词和声波占的宽度。任务栏空位不够时跟着收窄，长句按播放进度分段显示。
     fn lyric_base_width(&self)->f32 {
         self.taskbar_lane.map_or(LYRIC_BAR_W,|lane|(lane.width-self.unread_stack_len(true)-self.lyric_extra_width()).min(LYRIC_BAR_W))
@@ -5269,8 +5276,8 @@ impl App {
             }
             let shown=c.ui.ctx().animate_value_with_time(id,index as f32,0.18);
             let fade=1.0-(index as f32-shown).abs().min(1.0);
-            let music_bar_extra = self.music_bar_extra_width();
-            let position=c.pos(left+content_width-music_bar_extra-self.lyric_base_width()/2.0,center_y-galley.size().y/2.0+(1.0-fade)*3.0);
+            let (music_bar_extra,hover_inset)=self.music_bar_spacing();
+            let position=c.pos(left+content_width-music_bar_extra-(self.lyric_base_width()+hover_inset)/2.0,center_y-galley.size().y/2.0+(1.0-fade)*3.0);
             let ink=if lyric.is_some(){theme::WHITE}else{theme::GRAY};
             #[cfg(feature="sdk-js")]
             let styled=if let Some((i,lyrics,surface))=lyric.zip(self.ly.lyrics.as_ref()).zip(self.plugins.lyrics_surface(true))
@@ -5300,74 +5307,52 @@ impl App {
                 let spec_cx = right_edge - spec_w / 2.0;
                 let mut action: Option<MusicBarAction> = None;
                 let dock = self.dock();
-
-                match (cfg.controls, cfg.visibility) {
-                    (QuickControls::Off, _) => {
-                        crate::music_bar::draw_spectrum(&c, spec_cx, center_y, self.t, self.media.playing, cfg, artwork_tint);
-                    }
-                    (mode, ControlsVisibility::Always) => {
-                        let ctrl_w = cfg.controls_width();
-                        let ctrl_left = spec_cx - spec_w / 2.0 - 6.0 - ctrl_w;
-                        let (act, zone) = crate::music_bar::draw_quick_controls(
-                            &c,
-                            ctrl_left,
-                            center_y,
-                            mode,
-                            self.media.playing,
-                            playing_t,
-                            glassy,
-                            glass_gpu,
-                            |resp, pressed| self.glass_control_scale(resp, pressed),
-                        );
-                        action = act;
+                let hover = cfg.visibility == ControlsVisibility::Hover;
+                // 双键模式下频谱本身负责播停，悬停时切歌键必须在它旁边出现。
+                let replace_spectrum = hover && cfg.controls == QuickControls::PrevPlayNext;
+                let ctrl_w = cfg.controls_width();
+                let ctrl_left = right_edge - ctrl_w - if replace_spectrum { 0.0 } else { spec_w + 6.0 };
+                let show_t = match (cfg.controls, cfg.visibility) {
+                    (QuickControls::Off, _) => 0.0,
+                    (_, ControlsVisibility::Always) => 1.0,
+                    (_, ControlsVisibility::Hover) => {
+                        let trigger = c.rect(ctrl_left - 4.0, center_y - 13.0, right_edge - ctrl_left + 8.0, 26.0);
                         if c.live {
-                            self.lyric_control_rects.push((dock, zone));
+                            self.lyric_control_rects.push((dock, trigger));
                         }
-                        crate::music_bar::draw_spectrum(&c, spec_cx, center_y, self.t, self.media.playing, cfg, artwork_tint);
-                        if mode == QuickControls::PrevNext {
-                            let spec_hit = c
-                                .hit(spec_cx - spec_w / 2.0 - 2.0, center_y - 11.0, spec_w + 4.0, 22.0, "lyric-bar-spec-toggle")
-                                .on_hover_text(if self.media.playing { crate::tr!("暂停", "Pause") } else { crate::tr!("播放", "Play") })
-                                .on_hover_cursor(egui::CursorIcon::PointingHand);
-                            if c.live {
-                                self.lyric_control_rects.push((dock, spec_hit.rect));
-                            }
-                            if spec_hit.clicked() {
-                                action = Some(MusicBarAction::Toggle);
-                            }
-                        }
+                        let hovered = env.cursor.is_some_and(|pt| trigger.contains(pt));
+                        ctx.animate_bool_with_time(egui::Id::new("lyric-bar-hover-ctrls"), hovered, 0.14)
                     }
-                    (mode, ControlsVisibility::Hover) => {
-                        let ctrl_w = cfg.controls_width();
-                        let ctrl_left = right_edge - ctrl_w;
-                        let trigger_rect = c.rect((ctrl_left - 4.0).min(spec_cx - spec_w / 2.0 - 4.0), center_y - 13.0, (right_edge - (ctrl_left - 4.0).min(spec_cx - spec_w / 2.0 - 4.0)) + 4.0, 26.0);
-                        let hovered = env.cursor.is_some_and(|pt| trigger_rect.contains(pt));
-                        if c.live {
-                            self.lyric_control_rects.push((dock, trigger_rect));
-                        }
-                        let show_t = ctx.animate_bool_with_time(egui::Id::new("lyric-bar-hover-ctrls"), hovered, 0.14);
-                        if show_t < 0.99 {
-                            crate::music_bar::draw_spectrum(&c.faded(1.0 - show_t), spec_cx, center_y, self.t, self.media.playing, cfg, artwork_tint);
-                        }
-                        if show_t > 0.01 {
-                            let overlay = c.faded(show_t);
-                            let overlay = if show_t < 0.5 { overlay.ghost() } else { overlay };
-                            if !glassy {
-                                overlay.fill(ctrl_left - 4.0, center_y - 11.0, ctrl_w + 8.0, 22.0, 11.0, Color32::from_rgba_unmultiplied(20, 20, 22, 232));
-                            }
-                            let (act, _zone) = crate::music_bar::draw_quick_controls(
-                                &overlay,
-                                ctrl_left,
-                                center_y,
-                                mode,
-                                self.media.playing,
-                                playing_t,
-                                glassy,
-                                glass_gpu,
-                                |resp, pressed| self.glass_control_scale(resp, pressed),
-                            );
-                            action = act;
-                        }
+                };
+                if !replace_spectrum || show_t < 0.99 {
+                    let spectrum = if replace_spectrum { c.faded(1.0 - show_t) } else { c.clone() };
+                    crate::music_bar::draw_spectrum(&spectrum, spec_cx, center_y, self.t, self.media.playing, cfg, artwork_tint);
+                }
+                if show_t > 0.01 {
+                    let overlay = c.faded(show_t);
+                    let overlay = if show_t < 0.5 { overlay.ghost() } else { overlay };
+                    if hover && !glassy {
+                        overlay.fill(ctrl_left - 4.0, center_y - 11.0, ctrl_w + 8.0, 22.0, 11.0, Color32::from_rgba_unmultiplied(20, 20, 22, 232));
+                    }
+                    let (act, zone) = crate::music_bar::draw_quick_controls(
+                        &overlay, ctrl_left, center_y, cfg.controls, self.media.playing, playing_t, glassy, glass_gpu,
+                        |resp, pressed| self.glass_control_scale(resp, pressed),
+                    );
+                    action = act;
+                    if c.live && !hover {
+                        self.lyric_control_rects.push((dock, zone));
+                    }
+                }
+                if cfg.controls == QuickControls::PrevNext {
+                    let tip = if self.media.playing { crate::tr!("暂停", "Pause") } else { crate::tr!("播放", "Play") };
+                    let hit = c.hit(right_edge - spec_w - 2.0, center_y - 11.0, spec_w + 4.0, 22.0, "lyric-bar-spec-toggle");
+                    let spec_hit = crate::quota_ui::bar_tooltip(hit, tip.into())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if c.live && !hover {
+                        self.lyric_control_rects.push((dock, spec_hit.rect));
+                    }
+                    if spec_hit.clicked() {
+                        action = Some(MusicBarAction::Toggle);
                     }
                 }
                 if let Some(act) = action {
