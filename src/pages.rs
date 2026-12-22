@@ -20,12 +20,12 @@ const TODO_TITLE_X: f32 = 150.0;
 const TODO_TITLE_WIDTH: f32 = 179.0;
 
 pub(crate) struct ShelfReorder {
-    from: usize,
-    to: usize,
-    first: usize,
-    grab_x: f32,
-    edge: i8,
-    step_at: f64,
+    pub(crate) from: usize,
+    pub(crate) to: usize,
+    pub(crate) first: usize,
+    pub(crate) grab_x: f32,
+    pub(crate) edge: i8,
+    pub(crate) step_at: f64,
 }
 
 const SHELF_SLOT: f32 = 68.0;

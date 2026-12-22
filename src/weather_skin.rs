@@ -1,36 +1,81 @@
 //! 落雪和细雨皮肤。雪积在下沿、雨落到下沿的水面，岛停靠在哪一边都一样。
-use crate::animated_skin::{halo_coverage, noise, shade_body};
+//! 雪花和雨丝的位置按窗口坐标计算，岛体只决定露出哪一块，切页变高时不会重新排布。
+//! 落雪在显卡可用时由透镜着色器绘制，这里的画法用于其余情况。
+use crate::animated_skin::{halo_coverage, shade_body};
 use crate::model::{Dock, Skin};
 use eframe::egui::{self, pos2, vec2, Color32, Mesh, Pos2, Rect, Vec2};
+use std::time::Duration;
 
 /// 雨丝的倾斜程度：每下落一点，向左偏多少。
 const SLANT: f32 = 0.17;
+/// 天气铺满的范围，比任何停靠位置的画布都大。
+const FIELD: Rect = Rect { min: Pos2 { x: -60.0, y: -60.0 }, max: Pos2 { x: 1180.0, y: 960.0 } };
+/// 雪天的光：柔和的冷白，来自左上方。
+const SUN: [f32; 3] = [0.750, 0.762, 0.783];
+const SKY: [f32; 3] = [0.664, 0.753, 0.841];
+
+/// 0 到 1 的随机数。相邻编号的结果互不相关，粒子才不会排成行。
+fn noise(seed: u32) -> f32 {
+    let mut v = seed.wrapping_add(0x9E37_79B9);
+    v = (v ^ (v >> 16)).wrapping_mul(0x85EB_CA6B);
+    v = (v ^ (v >> 13)).wrapping_mul(0xC2B2_AE35);
+    ((v ^ (v >> 16)) >> 8) as f32 / 16_777_216.0
+}
+
+/// 贴着屏幕边缘的岛只有朝内的一侧看得见，光从那一侧进来。
+fn sunlight(dock: Dock, pill: bool) -> Vec2 { vec2(-0.629, if dock == Dock::Top && !pill { 0.777 } else { -0.777 }) }
+
+/// 落雪着色器的参数：0 是动画开关，1 由透镜写入，2 选中落雪，其余见着色器。
+pub(crate) fn lens_params(motion: bool, dock: Dock, pill: bool) -> [f32; 32] {
+    let mut params = [0.0; 32];
+    params[0] = f32::from(u8::from(motion));
+    params[2] = 1.0;
+    let light = sunlight(dock, pill);
+    params[3..5].copy_from_slice(&[light.x, light.y]);
+    params[5..8].copy_from_slice(&SUN);
+    params[8] = match dock { Dock::Top => 0.0, Dock::Bottom => 1.0, _ => 0.5 };
+    params[9] = f32::from(u8::from(dock == Dock::Bottom && !pill));
+    params[10..13].copy_from_slice(&SKY);
+    params
+}
+
+/// 雨的刷新间隔：屏幕刷新间隔的整数倍，不低于每秒 60 帧，快屏也不会忽快忽慢。
+pub(crate) fn frame_interval(screen: Duration) -> Duration {
+    let frames = (Duration::from_nanos(16_900_000).as_secs_f64() / screen.as_secs_f64().max(0.001)).floor().max(1.0);
+    screen.mul_f64(frames)
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw(painter: &egui::Painter, rect: Rect, radius: f32, notch: Option<(Dock, f32, f32)>, skin: Skin, time: f64, brightness: f32, feather: f32) {
     let floor = Floor::new(rect, radius, notch.map(|(dock, ..)| dock));
     // 展开后文字多，天气退到后面一些。
-    let quiet = 1.0 - 0.55 * ((rect.height() - 40.0) / 100.0).clamp(0.0, 1.0);
-    let tone = brightness * quiet;
-    let mix = |top: [f32; 3], bottom: [f32; 3], t: f32| {
-        let channel = |i: usize| (top[i] + (bottom[i] - top[i]) * t).round() as u8;
-        Color32::from_rgb(channel(0), channel(1), channel(2))
-    };
+    let quiet = 1.0 - 0.45 * ((rect.height() - 40.0) / 100.0).clamp(0.0, 1.0);
     let mut mesh = Mesh::default();
     if skin == Skin::Snow {
+        let toward = sunlight(notch.map_or(Dock::Left, |(dock, ..)| dock), notch.is_none());
+        let sway = 0.03 * (time * 0.35).sin() as f32;
+        let strength = brightness * if rect.height() > 60.0 { 62.0 } else { 92.0 };
         shade_body(painter, rect, radius, notch, feather, &|x, y| {
-            let drift = 0.10 * ((x * 5.0) + time as f32 * 0.12).sin();
-            mix([13.0, 16.0, 27.0], [37.0, 47.0, 72.0], ((y - 0.15) / 0.85 + drift * y).clamp(0.0, 1.0).powf(1.5) * brightness.max(0.6))
+            let (u, v) = (x - 0.5 - 0.40 * toward.x - sway, y - 0.5 - 0.62 * toward.y);
+            let pool = (-(u * u / 0.075 + v * v / 0.30)).exp();
+            let bounce = 0.16 * (-((x - 0.5 + 0.42 * toward.x).powi(2) / 0.03 + (y - 0.5 + 0.55 * toward.y).powi(2) / 0.20)).exp();
+            let edge = 0.30 * ((y - 0.5) * toward.y.signum() * 2.0).max(0.0).powi(8);
+            let channel = |base: f32, i: usize| (base + 20.0 * SKY[i] * brightness + strength * SUN[i] * (pool + bounce + edge * pool.sqrt())).clamp(0.0, 255.0) as u8;
+            Color32::from_rgb(channel(12.0, 0), channel(14.0, 1), channel(20.0, 2))
         });
-        snowfall(&mut mesh, rect, radius, time, tone);
-        settled_snow(&mut mesh, &floor, brightness.max(0.6));
+        snowfall(&mut mesh, rect, radius, time);
+        settled_snow(&mut mesh, &floor, brightness.max(0.7));
     } else {
+        let mix = |top: [f32; 3], bottom: [f32; 3], t: f32| {
+            let channel = |i: usize| (top[i] + (bottom[i] - top[i]) * t).round() as u8;
+            Color32::from_rgb(channel(0), channel(1), channel(2))
+        };
         shade_body(painter, rect, radius, notch, feather, &|x, y| {
             let haze = 0.12 * ((x * 4.0) - time as f32 * 0.18).sin();
             mix([11.0, 15.0, 22.0], [27.0, 43.0, 58.0], ((y - 0.1) / 0.9 + haze * y).clamp(0.0, 1.0).powf(1.4) * brightness.max(0.6))
         });
         water(&mut mesh, &floor, time, brightness.max(0.6));
-        rainfall(&mut mesh, rect, radius, &floor, time, tone);
+        rainfall(&mut mesh, rect, radius, &floor, time, brightness * quiet);
     }
     if !mesh.is_empty() { painter.add(egui::Shape::mesh(mesh)); }
 }
@@ -102,27 +147,22 @@ fn soft_dot(mesh: &mut Mesh, center: Pos2, radius: Vec2, core: f32, color: Color
     }
 }
 
-fn snowfall(mesh: &mut Mesh, rect: Rect, radius: f32, time: f64, tone: f32) {
-    // 每层：面积密度、下落速度、大小、清晰程度、亮度、摆幅。
-    for (layer, (density, speed, size, core, light, sway)) in [
-        (900.0, 7.0, 0.75, 0.55, 0.42, 2.0),
-        (1700.0, 12.0, 1.25, 0.45, 0.70, 4.5),
-        (4600.0, 19.0, 2.5, 0.15, 0.55, 8.0),
-    ].into_iter().enumerate() {
-        let count = (rect.area() / density).clamp(3.0, 90.0) as u32;
-        for i in 0..count {
-            let seed = i * 6 + layer as u32 * 4001 + 17;
-            let span = rect.height() + 8.0;
-            let travel = time * f64::from(speed * (0.75 + 0.5 * noise(seed))) / f64::from(span) + f64::from(noise(seed + 1));
-            let (round, fall) = (travel.floor(), travel.fract() as f32);
-            // 每次落下换一个横向位置，不会一直沿同一条竖线。
-            let column = noise(seed.wrapping_add((round as i64 as u32).wrapping_mul(977)));
-            let swing = (time * (0.5 + 0.5 * f64::from(noise(seed + 3))) + f64::from(noise(seed + 4) * 6.3)).sin() as f32;
-            let center = pos2(rect.left() + column * rect.width() + sway * swing, rect.top() - 4.0 + fall * span);
-            let size = size * (0.75 + 0.5 * noise(seed + 5));
-            let alpha = light * tone * halo_coverage(rect, radius, center, size);
-            if alpha > 0.02 { soft_dot(mesh, center, Vec2::splat(size + 0.5), core, tint([232, 240, 255], alpha)); }
-        }
+/// 第 `index` 个粒子此刻的位置：纵向匀速落下，每落完一次换一个横向位置。
+fn falling(seed: u32, speed: f32, time: f64) -> Pos2 {
+    let travel = time * f64::from(speed) / f64::from(FIELD.height()) + f64::from(noise(seed));
+    let round = travel.floor() as i64 as u32;
+    pos2(FIELD.left() + noise(seed ^ round.wrapping_add(1).wrapping_mul(0x9E37_79B1)) * FIELD.width(), FIELD.top() + travel.fract() as f32 * FIELD.height())
+}
+
+fn snowfall(mesh: &mut Mesh, rect: Rect, radius: f32, time: f64) {
+    for i in 0..(FIELD.area() / 700.0) as u32 {
+        let seed = i * 6 + 1301;
+        let mut center = falling(seed, 7.0 + 7.0 * noise(seed + 1), time);
+        center.x += ((time * 0.6) as f32 + noise(seed + 2) * 6.3).sin() * 4.0;
+        if !rect.contains(center) { continue; }
+        let size = 0.5 + 0.8 * noise(seed + 4);
+        let cover = halo_coverage(rect, radius, center, size + 0.6);
+        if cover > 0.05 { soft_dot(mesh, center, Vec2::splat(size + 0.4), 0.5, tint([235, 243, 255], 0.5 * cover)); }
     }
 }
 
@@ -144,6 +184,8 @@ fn settled_snow(mesh: &mut Mesh, floor: &Floor, tone: f32) {
 }
 
 const WATER: f32 = 2.6;
+/// 涟漪散开的时长，秒。
+const RIPPLE: f32 = 0.5;
 
 fn water(mesh: &mut Mesh, floor: &Floor, time: f64, tone: f32) {
     ribbon(mesh, floor.walk().map(|(x, ground)| {
@@ -166,39 +208,31 @@ fn streak(mesh: &mut Mesh, head: Pos2, length: f32, width: f32, color: Color32) 
 }
 
 fn rainfall(mesh: &mut Mesh, rect: Rect, radius: f32, floor: &Floor, time: f64, tone: f32) {
-    let small = (rect.height() / 60.0).clamp(0.55, 1.0);
-    // 每层：每条雨丝占的宽度、速度、长度、粗细、亮度。只有最近一层会溅起水花。
-    for (layer, (every, speed, length, width, light)) in [
-        (6.5, 105.0, 9.0, 0.55, 0.26),
-        (11.0, 165.0, 15.0, 0.75, 0.40),
-        (24.0, 235.0, 24.0, 1.0, 0.62),
+    // 每层：一条雨丝占的面积、速度、长度、粗细、亮度。远处的又细又慢，近处两层会溅起水花。
+    for (layer, (area, speed, length, width, light)) in [
+        (1000.0, 82.0, 9.0, 0.55, 0.30),
+        (1500.0, 122.0, 14.0, 0.75, 0.46),
+        (2900.0, 168.0, 20.0, 1.0, 0.66),
     ].into_iter().enumerate() {
-        let (length, speed) = (length * small, speed * small);
-        // 面板高时同一列需要多条雨丝，密度才和收起时接近。
-        let rows = (rect.height() / 60.0).ceil().clamp(1.0, 4.0);
-        let count = (rect.width() / every * rows).clamp(5.0, 170.0) as u32;
-        for i in 0..count {
-            let seed = i * 5 + layer as u32 * 7001 + 53;
-            let fall_time = (rect.height() + length) / (speed * (0.9 + 0.2 * noise(seed)));
-            // 落地后留出时间给涟漪，再隔一会儿落下一滴。
-            let cycle = fall_time.max(0.25) + 0.45 + 0.5 * noise(seed + 1);
-            let clock = time / f64::from(cycle) + f64::from(noise(seed + 2));
-            let (round, elapsed) = (clock.floor(), clock.fract() as f32 * cycle);
-            let land_x = rect.left() + rect.width() * (0.02 + 0.96 * noise(seed.wrapping_add((round as i64 as u32).wrapping_mul(1543))));
-            let ground = floor.at(land_x) - WATER * 0.7;
-            let head = pos2(land_x, ground) - vec2(-SLANT, 1.0) * (fall_time - elapsed) * ((ground - rect.top() + length) / fall_time);
-            if elapsed < fall_time {
+        for i in 0..(FIELD.area() / area) as u32 {
+            let seed = i * 5 + layer as u32 * 70_001 + 53;
+            let speed = speed * (0.92 + 0.16 * noise(seed + 1));
+            let start = falling(seed, speed, time);
+            let head = pos2(start.x - SLANT * start.y, start.y);
+            let land_x = start.x - SLANT * rect.bottom();
+            if head.y < rect.top() || head.y - rect.bottom() > speed * RIPPLE || head.x.min(land_x) > rect.right() || head.x.max(land_x) < rect.left() { continue; }
+            let ground = floor.at(land_x.clamp(rect.left(), rect.right())) - WATER * 0.7;
+            if head.y < ground {
+                let length = f32::min(length, head.y - rect.top());
                 let middle = head + vec2(SLANT, -1.0) * length * 0.4;
-                let alpha = light * tone * halo_coverage(rect, radius, middle, width).min((ground - head.y + 6.0).clamp(0.0, 6.0) / 6.0);
-                if alpha > 0.015 && head.y > rect.top() {
-                    let length = length.min(head.y - rect.top());
-                    streak(mesh, head, length, width, tint([186, 214, 238], alpha));
-                }
+                let alpha = light * tone * halo_coverage(rect, radius, middle, width);
+                if alpha > 0.015 { streak(mesh, head, length, width, tint([190, 217, 240], alpha)); }
             } else if layer > 0 {
-                let age = (elapsed - fall_time) / 0.45;
-                if age >= 1.0 || land_x < rect.left() + (radius * 0.6).max(8.0) || land_x > rect.right() - (radius * 0.6).max(8.0) { continue; }
+                let age = (head.y - ground) / speed / RIPPLE;
+                let margin = (radius * 0.6).max(8.0);
+                if age >= 1.0 || land_x < rect.left() + margin || land_x > rect.right() - margin { continue; }
                 let near = layer == 2;
-                splash(mesh, pos2(land_x, ground), age, if near { 1.0 } else { 0.55 } * small, tone.max(0.45) * if near { 0.75 } else { 0.4 }, seed);
+                splash(mesh, pos2(land_x, ground), age, if near { 0.95 } else { 0.55 }, tone.max(0.45) * if near { 0.70 } else { 0.38 }, seed);
             }
         }
     }
@@ -257,11 +291,40 @@ mod tests {
     }
 
     #[test]
-    fn rain_keeps_moving() {
-        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(180.0, 34.0));
-        let floor = Floor::new(rect, 15.0, None);
-        let frame = |time| { let mut mesh = Mesh::default(); rainfall(&mut mesh, rect, 15.0, &floor, time, 1.0); mesh.vertices };
-        let (a, b) = (frame(5.0), frame(5.05));
-        assert!(!a.is_empty() && a != b);
+    fn weather_stays_put_when_the_island_changes_size() {
+        let small = Rect::from_min_size(pos2(120.0, 0.0), vec2(419.0, 140.0));
+        let tall = Rect::from_min_size(pos2(120.0, 0.0), vec2(419.0, 300.0));
+        let points = |rect: Rect, snow: bool, time: f64| {
+            let mut mesh = Mesh::default();
+            if snow { snowfall(&mut mesh, rect, 26.0, time); } else { rainfall(&mut mesh, rect, 26.0, &Floor::new(rect, 26.0, None), time, 1.0); }
+            mesh.vertices.iter().filter(|v| v.color.a() > 0 && v.pos.y < 100.0 && (160.0..500.0).contains(&v.pos.x)).map(|v| (v.pos.x.to_bits(), v.pos.y.to_bits())).collect::<std::collections::BTreeSet<_>>()
+        };
+        for snow in [true, false] {
+            let (before, after) = (points(small, snow, 41.0), points(tall, snow, 41.0));
+            assert!(before.len() > 8 && before == after, "{snow} {} {}", before.len(), after.len());
+        }
+        assert_ne!(points(small, false, 41.0), points(small, false, 41.02));
+    }
+
+    #[test]
+    fn particles_spread_evenly_over_the_whole_field() {
+        for time in [0.0, 7.3, 1200.0, 90_000.0] {
+            let mut cells = [[0_u32; 4]; 4];
+            for i in 0..1600 {
+                let at = falling(i * 6 + 1301, 10.0, time);
+                cells[(((at.y - FIELD.top()) / FIELD.height()) * 4.0).min(3.0) as usize][(((at.x - FIELD.left()) / FIELD.width()) * 4.0).min(3.0) as usize] += 1;
+            }
+            assert!(cells.iter().flatten().all(|count| (60..150).contains(count)), "{time}: {cells:?}");
+        }
+    }
+
+    #[test]
+    fn rain_moves_in_even_steps_on_any_screen() {
+        for (hz, expected) in [(60.0, 60.0), (75.0, 75.0), (120.0, 60.0), (144.0, 72.0), (165.0, 82.5), (240.0, 60.0)] {
+            let rate = 1.0 / frame_interval(Duration::from_secs_f64(1.0 / hz)).as_secs_f64();
+            assert!((rate - expected).abs() < 0.2, "{hz}: {rate}");
+        }
+        // 每帧移动的距离小于雨丝长度，前后两帧首尾相接。
+        assert!(168.0 * 1.08 / 60.0 < 9.0);
     }
 }

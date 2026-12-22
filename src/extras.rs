@@ -1284,7 +1284,7 @@ impl App {
     #[cfg(windows)]
     pub(crate) fn review_shelf_task(&mut self,text:String,due:Option<String>,source_image:Option<std::path::PathBuf>){
         let picker=crate::task_picker::ReminderPicker::new(due.as_deref());
-        self.show_page(4);
+        if self.page!=crate::app::OFFICE_PAGE {self.show_page(4);}
         self.task_dialog=Some(TaskDraft{index:None,source_image,original:String::new(),text,due:due.unwrap_or_default(),error:String::new(),focused:false,reminder_only:false,repeat:0,picker});
     }
     pub(crate) fn open_task_dialog(&mut self,index:usize){
@@ -4021,7 +4021,7 @@ impl App {
                             // 待重启的提示不折叠，收起「高级」也能看到。
                             let needs_restart = self.settings.render_compat != self.render_compat_running;
                             #[cfg(all(windows, feature="sdk-js", feature="sdk-material"))]
-                            let needs_restart = needs_restart && self.effective_skin() != crate::model::Skin::GlassLens;
+                            let needs_restart = needs_restart && !self.effective_skin().is_lens();
                             if needs_restart {
                                 ui.horizontal(|ui|{
                                     ui.label(egui::RichText::new(crate::tr!("兼容渲染重启岛仔后生效", "Restart Daozai to apply compatibility rendering.")).size(12.0).color(Color32::from_rgb(230,150,40)));
@@ -4035,7 +4035,7 @@ impl App {
                         settings_card(ui,|ui|{
                             use crate::model::{self as model,Skin};
                             #[cfg(all(windows, feature="sdk-js", feature="sdk-material"))]
-                            let was_lens = self.effective_skin() == Skin::GlassLens;
+                            let was_lens = self.effective_skin().is_lens();
                             let skin = settings_search_focus::row(ui, Target::Skin, |ui| {
                                 #[cfg(feature="sdk-js")]
                                 let plugin_picker=self.plugins.appearance_picker(ui,crate::sdk_spike::local::appearance_assets::Kind::Skin,Some(&mut self.settings.skin));
@@ -4051,7 +4051,7 @@ impl App {
                             });
                             #[cfg(all(windows, feature="sdk-js", feature="sdk-material"))]
                             {
-                                let lens = skin == Skin::GlassLens;
+                                let lens = skin.is_lens();
                                 if lens != was_lens {
                                     ctx.request_repaint_of(egui::ViewportId::ROOT);
                                 }

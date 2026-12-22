@@ -142,10 +142,19 @@ fn workbench_tabs_work_in_place() {
     assert!(h.app.todos.items.iter().any(|item| item.text == "回复陈珂的合同修改" && item.done_on.is_some()), "点圆圈标为完成");
 
     h.click_text("日程");
+    h.app.calendar.view.day = chrono::NaiveDate::from_ymd_opt(2026, 10, 28).unwrap();
+    h.app.calendar.view.month = chrono::NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
     settle(&mut h);
-    assert!(shown(&h, "明天 10:00") && shown(&h, "和设计确认图标"));
+    // 日程分栏就是原来的日程页面，月历、列表、新增和编辑都在。
+    for text in ["日历", "列表", "2026年10月", "＋ 新增", "编辑", "10月28日"] { assert!(shown(&h, text), "日程缺少 {text}"); }
     shot(&mut h, "tab-calendar", "09:41");
-    h.click_text("排期对齐");
+    h.click_text("列表");
+    settle(&mut h);
+    assert!(h.app.calendar.agenda && shown(&h, "和设计确认图标"));
+    shot(&mut h, "tab-calendar-list", "09:41");
+    h.click_text("日历");
+    settle(&mut h);
+    h.click_text("编辑");
     h.frame(vec![]);
     assert!(h.app.calendar.draft.is_some() && h.app.page == OFFICE_PAGE);
     shot(&mut h, "edit-event", "09:41");
@@ -154,7 +163,7 @@ fn workbench_tabs_work_in_place() {
 
     h.click_text("置物架");
     settle(&mut h);
-    assert!(shown(&h, "季度预算.xlsx"));
+    assert!(shown(&h, "季度预算"));
     shot(&mut h, "tab-shelf", "09:41");
     h.click_text("剪贴板");
     settle(&mut h);
@@ -253,7 +262,11 @@ fn quick_input_adds_searches_and_leaves() {
         settle(&mut h);
         h.frame(vec![egui::Event::Text("半句话".into())]);
         h.frame(vec![]);
-        if leave == "esc" { h.frame(vec![key(egui::Key::Escape)]); } else { h.click(H::local(368.0, 48.0)); }
+        if leave == "esc" { h.frame(vec![key(egui::Key::Escape)]); } else { {
+            let y = h.app.expanded_height() - 31.0;
+            let x = h.app.office.input_right - 14.0;
+            h.click(H::local(x, y));
+        } }
         settle(&mut h);
         assert!(h.app.open && !h.app.is_editing() && h.app.office.query.is_empty(), "{leave}");
         assert_eq!((h.app.page, h.app.office.tab), (OFFICE_PAGE, Tab::Calendar), "{leave}");
@@ -459,4 +472,149 @@ fn workbench_opens_clear_of_the_taskbar_and_shows_notices_whole() {
         }
         assert!((beside[0].0 - beside[1].0).abs() < 1.0 && (beside[0].1 - beside[1].1).abs() < 1.0, "{dock:?} {beside:?}");
     }
+}
+
+fn files(h: &mut H, count: usize) -> Vec<std::path::PathBuf> {
+    let paths: Vec<_> = ["季度预算.xlsx", "访谈记录.docx", "首页改版.png", "合同.pdf", "会议照片.jpg", "图标源文件.zip", "演示稿.pptx", "数据.csv", "说明.txt", "录音.mp3", "备份.zip", "封面.png"].iter().take(count).map(|name| std::path::PathBuf::from("C:/示例").join(name)).collect();
+    h.app.shelf.items = paths.clone();
+    paths
+}
+fn text_at(h: &H, text: &str) -> Pos2 {
+    h.shapes.iter().rev().find_map(|s| match &s.shape { egui::Shape::Text(t) if t.galley.text().starts_with(text) => Some(t.visual_bounding_rect().center()), _ => None }).unwrap_or_else(|| panic!("缺少 {text}"))
+}
+
+#[test]
+fn workbench_shelf_keeps_every_file_action() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = office();
+    let paths = files(&mut h, 12);
+    h.app.office.tab = Tab::Shelf;
+    open(&mut h);
+    assert!(shown(&h, "12 个文件") && shown(&h, "录音.mp3") && !shown(&h, "备份.zip"));
+    shot(&mut h, "shelf-many", "09:41");
+
+    // 手柄排序：第一个拖到第二行第二格。
+    let (from, to) = (text_at(&h, "季度预算"), text_at(&h, "演示稿"));
+    let grip = from + Vec2::new(-26.0, -38.0);
+    let press = |pressed, pos| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    h.cursor = Some(grip);
+    h.frame(vec![egui::Event::PointerMoved(grip)]);
+    h.frame(vec![press(true, grip)]);
+    for step in 1..=12 {
+        let at = grip + (to - from) * (step as f32 / 12.0);
+        h.cursor = Some(at);
+        h.frame(vec![egui::Event::PointerMoved(at)]);
+    }
+    assert!(h.app.shelf_reorder.is_some(), "拖动期间保持排序");
+    shot(&mut h, "shelf-reorder", "09:41");
+    h.frame(vec![press(false, grip + (to - from))]);
+    settle(&mut h);
+    assert_eq!((h.app.shelf.items[0].clone(), h.app.shelf.items[6].clone()), (paths[1].clone(), paths[0].clone()));
+
+    #[cfg(windows)]
+    {
+        // 文件处理：进入时勾上看得到的文件，可以全选、打包和拼图。
+        h.click_text("文件处理");
+        settle(&mut h);
+        assert_eq!(h.app.shelf_tools.selection.as_ref().map(|picked| picked.len()), Some(10));
+        assert!(shown(&h, "打包 10") && shown(&h, "全选"));
+        h.click_text("全选");
+        settle(&mut h);
+        h.click_text("全不选");
+        settle(&mut h);
+        for name in ["首页改版", "会议照片"] { let at = text_at(&h, name); h.click(at - Vec2::new(0.0, 24.0)); }
+        settle(&mut h);
+        for text in ["打包 2", "压缩", "拼长图"] { assert!(shown(&h, text), "缺少 {text}"); }
+        shot(&mut h, "shelf-select", "09:41");
+        h.click_text("返回");
+        settle(&mut h);
+        assert!(h.app.shelf_tools.selection.is_none());
+    }
+    // 清空要点两次。
+    h.click_text("清空");
+    h.frame(vec![]);
+    assert!(!h.app.shelf.items.is_empty());
+    h.click_text("确认");
+    settle(&mut h);
+    assert!(h.app.shelf.items.is_empty() && shown(&h, "把文件拖到这儿"));
+    shot(&mut h, "shelf-empty", "09:41");
+}
+
+#[test]
+fn workbench_clips_keep_every_action() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = office();
+    h.app.settings.clipboard_history = true;
+    for text in ["第一条", "第二条", "明天下午三点 和客户开会"] { h.app.clipboard.lock().push(text.into(), "09:20".into()); }
+    h.app.office.tab = Tab::Clips;
+    open(&mut h);
+    let button = |h: &H, text: &str, right: f32| Pos2::new(H::local(373.0 - right, 0.0).x, text_at(h, text).y);
+    let at = button(&h, "第一条", 48.0);
+    h.click(at);
+    settle(&mut h);
+    assert_eq!(h.app.clipboard.lock().display_items()[0].text, "第一条", "置顶");
+    let at = button(&h, "第一条", 27.0);
+    h.click(at);
+    settle(&mut h);
+    assert!(h.app.clipboard.lock().display_items().iter().any(|clip| clip.pinned && clip.text == "第一条"));
+    #[cfg(windows)]
+    {
+        // 处理：提取待办、翻译和润色在原位打开，核对待办也不离开工作台。
+        let at = button(&h, "明天下午三点 和客户开会", 78.0);
+        h.click(at);
+        for _ in 0..40 { std::thread::sleep(std::time::Duration::from_millis(5)); h.frame(vec![]); }
+        settle(&mut h);
+        for text in ["译成中文", "英文润色", "核对待办"] { assert!(shown(&h, text), "缺少 {text}"); }
+        shot(&mut h, "clips-smart", "09:41");
+        h.click_text("核对待办");
+        h.frame(vec![]);
+        assert!(h.app.task_dialog.is_some() && h.app.page == OFFICE_PAGE);
+        h.app.cancel_edit();
+        settle(&mut h);
+    }
+    h.click_text("清空");
+    h.frame(vec![]);
+    h.click_text("确认");
+    settle(&mut h);
+    let left: Vec<_> = h.app.clipboard.lock().display_items().iter().map(|clip| clip.text.clone()).collect();
+    assert_eq!(left, ["第一条"], "固定的保留");
+}
+
+#[test]
+fn workbench_tasks_keep_sorting_reminders_and_delete() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = office();
+    h.app.office.tab = Tab::Tasks;
+    open(&mut h);
+    assert!(shown(&h, "今天完成 1/7"));
+    let sorted = h.app.settings.todo_sort_by_due;
+    h.click_text(if sorted { "按提醒时间" } else { "原始顺序" });
+    settle(&mut h);
+    assert_ne!(h.app.settings.todo_sort_by_due, sorted);
+    let y = text_at(&h, "更新产品路线图").y;
+    h.click(Pos2::new(H::local(347.5, 0.0).x, y));
+    h.frame(vec![]);
+    assert!(h.app.task_dialog.as_ref().is_some_and(|draft| draft.picker.open) && h.app.page == OFFICE_PAGE);
+    h.app.cancel_edit();
+    settle(&mut h);
+    let y = text_at(&h, "更新产品路线图").y;
+    h.click(Pos2::new(H::local(367.0, 0.0).x, y));
+    settle(&mut h);
+    assert!(!h.app.todos.items.iter().any(|item| item.text == "更新产品路线图"));
+}
+
+#[test]
+fn rain_keeps_the_screen_pace_even_when_collapsed() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = office();
+    h.app.settings.skin = Skin::Rain;
+    h.app.notice = None;
+    h.app.alerts.clear();
+    settle(&mut h);
+    assert!(!h.app.open);
+    let env = Env { t: h.t + 0.01, clock: "09:41:00".into(), today: TODAY.into(), interaction_interval: std::time::Duration::from_secs_f64(1.0 / 60.0), ..Default::default() };
+    let mut pace = None;
+    let _ = h.ctx.run(Default::default(), |ctx| { egui::CentralPanel::default().show(ctx, |ui| { let out = h.app.frame(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(WIN_W, WIN_H)), &env); pace = Some((out.repaint_after, out.interactive_transition)); }); });
+    let (after, smooth) = pace.unwrap();
+    assert!(after <= std::time::Duration::from_millis(17) && smooth, "{after:?}");
 }

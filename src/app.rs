@@ -1512,8 +1512,11 @@ impl App {
 
     #[cfg(all(windows, feature = "sdk-js", feature = "sdk-material"))]
     pub fn material_spec(&self) -> Option<crate::sdk_spike::local::MaterialSpec<'_>> {
-        if self.effective_skin() == model::Skin::GlassLens {
-            return Some(crate::material::glass_lens_spec(bar::animations_enabled()));
+        let skin = self.effective_skin();
+        if skin.is_lens() {
+            let mut spec = crate::material::glass_lens_spec(bar::animations_enabled());
+            if skin == model::Skin::Snow { spec.params = crate::weather_skin::lens_params(bar::animations_enabled(), self.dock(), self.pill()); }
+            return Some(spec);
         }
         self.plugins.active_material()
     }
@@ -3440,13 +3443,19 @@ impl App {
         let plugin_drop_hovered = false;
         let hovering_files = self.settings.visible_pages[3] && hovering_files && !plugin_drop_hovered;
         if !dropped.is_empty() && self.settings.visible_pages[3] {
-            let from_office=self.drag_saved==Some(OFFICE_PAGE);
+            let from_office=self.page==OFFICE_PAGE || self.drag_saved==Some(OFFICE_PAGE);
             self.on_drop(dropped);
             if from_office {self.office_show_shelf();}else{self.show_page(3);}
         } else if hovering_files && !self.drag_hot {
             self.drag_hot = true;
             self.drag_departing = false;
-            if self.page != 3 {
+            if self.page == OFFICE_PAGE || self.settings.merged_into_office(3) {
+                // 工作台里有置物架分栏，就地接住。
+                self.drag_saved = Some(self.page);
+                self.cancel_edit();
+                self.office_catch_files();
+                if self.page != OFFICE_PAGE {self.go(OFFICE_PAGE,1.0);}
+            } else if self.page != 3 {
                 self.drag_saved = Some(self.page);
                 self.go(3, if self.page < 3 { 1.0 } else { -1.0 });
             }
@@ -3567,7 +3576,7 @@ impl App {
             });
         // 手柄拖动独占这一次手势，避免 Esc 同时收起岛或滚轮切走页面。
         let sorting_shelf = self.shelf_reorder.is_some();
-        if sorting_shelf && (!self.open || self.page != SHELF_PAGE || self.shelf_tab != 0 || self.drag_hot
+        if sorting_shelf && (!self.open || !self.shelf_files_shown() || self.drag_hot
             || env.screen_locked || env.fullscreen_hidden || env.cancel_position_drag || island_prompt_pending || plugin_notice_detail
             || ctx.input(|i| i.key_pressed(egui::Key::Escape) || i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(false)))
                 || env.primary_down.is_none() && !i.pointer.primary_released() && !i.pointer.primary_down())) {
@@ -3615,8 +3624,8 @@ impl App {
                         let clipboard_tab=self.page==3 && self.shelf_tab==1;
                         let clipboard_body=clipboard_tab && Rect::from_min_max(Pos2::new(42.0,31.0),Pos2::new(377.0,124.0)).contains(cursor);
                         let list=match self.page {
-                            CALENDAR_PAGE=>self.calendar_scroll(cursor,env),
-                            OFFICE_PAGE=>self.office_scroll(cursor),
+                            CALENDAR_PAGE=>self.calendar_scroll(cursor,env,0),
+                            OFFICE_PAGE=>self.office_scroll(cursor,env),
                             TODO_PAGE if crate::pages::TODO_LIST_RECT.contains(cursor)
                                 =>Some((&mut self.todo_first,self.todo_scroll_max)),
                             3 if clipboard_body
@@ -3792,7 +3801,7 @@ impl App {
         let skin = self.effective_skin();
         let flare = if minimal_pill || pill {
             0.0
-        } else if skin == model::Skin::GlassLens {
+        } else if skin.is_lens() {
             lerp(5.0, 0.0, smoothstep(0.0, 1.0, pc))
         } else {
             lerp(5.0, FLARE, pc)
@@ -3847,6 +3856,7 @@ impl App {
             painter.rect_filled(body, 5.0, paint::alpha(highlight, hover));
         }
         let animated_surface = !self.glassy() && skin.has_animated_surface() && embed < 0.99
+            && !(skin.is_lens() && env.material_active)
             && !minimal_pill && body.width() >= 12.0 && body.height() >= 12.0;
         let surface_motion = animated_surface && !env.screen_locked && !env.fullscreen_hidden
             && bar::animations_enabled();
@@ -3867,7 +3877,7 @@ impl App {
                     egui::Stroke::new(1.0, Color32::from_white_alpha(80)), egui::StrokeKind::Inside,
                 ))
             } else { egui::Shape::Noop };
-            let base_slot = if skin == model::Skin::GlassLens { _body_slot } else { None };
+            let base_slot = if skin.is_lens() { _body_slot } else { None };
             crate::material::Layer::reserve(&painter, ui.max_rect(), body, radius, pc, notch, dock, self.music_artwork.as_ref(), fallback, base_slot)
         });
         // 风景在标题、导航和装饰下方，拖动时仍能按本帧选中的时刻取色。
@@ -3877,7 +3887,7 @@ impl App {
                 slot:painter.add(egui::Shape::Noop),rect:panel,radius,dock,
                 shoulder:(!pill).then_some((flare,flare_h)),palette,
                 translucent:skin.is_glass() || self.glassy() || skin.has_animated_surface()
-                    || matches!(skin,model::Skin::GlassLens|model::Skin::Fluid),
+                    || skin.is_lens() || skin==model::Skin::Fluid,
             });
         }
         if lifted > 0.01 {self.paint_lift_halo(&painter, body, flare, flare_h, radius, lifted.min(1.0));}
@@ -4026,10 +4036,10 @@ impl App {
             let c = base.shifted(0.0, (1.0 - reveal) * -5.0).faded(reveal);
             let c = if reveal < 0.6 { c.ghost() } else { c };
             if self.drag_departing {
-                self.drag_overlay(&c.ghost().faded(self.drag_a));
+                self.drag_overlay(&c.ghost().faded(self.drag_a).shifted(0.0,if self.page==OFFICE_PAGE {self.office_drop_shift()}else{0.0}));
             } else if self.calendar.draft.is_some(){self.draw_calendar_editor(&c);}else if self.task_dialog.is_some(){self.draw_task_editor(&c);}else{page_transition=self.panel_body(&c, env, &mut cmds);}
             self.draw_hold_open(&c);
-            if !self.toast_below {self.toast_layer(&c,if self.page==OFFICE_PAGE {self.settings.office_size.height()-46.0}else{106.0});}
+            if !self.toast_below {self.toast_layer(&c,if self.page==OFFICE_PAGE {self.settings.office_size.height()-74.0}else{106.0});}
         }
         // 岛下的确认提示使用独立裁剪区域，收起时跟随岛体下沿。
         let floating_toast=if self.toast_below && self.toast.is_some() {
@@ -4199,10 +4209,13 @@ impl App {
         };
         #[cfg(not(feature="sdk-js"))]
         let (pinned_repaint, pinned_animating, pinned_animation_ended) = (None,false,false);
+        // 雨丝落得快，跟着屏幕刷新走才连贯。
+        let rain_motion=surface_motion && skin==model::Skin::Rain;
         let animating=transitioning || ambient || surface_motion || canvas_animating || pinned_animating || pet_visible && self.pet.state!=PetState::Sleeping;
         // 交互形变随屏刷新，背景内容按各自节奏更新。
         let repaint_after=if interactive_transition {env.interaction_interval}
             else if transitioning {crate::display_layout::DEFAULT_INTERACTION_INTERVAL}
+            else if rain_motion {crate::weather_skin::frame_interval(env.interaction_interval)}
             else if ambient || surface_motion && (inside || self.open) {Duration::from_secs_f64(1.0/30.0)}
             else if surface_motion {Duration::from_millis(50)}
             else {Duration::from_secs_f64(if pet_visible{if self.pet.state==PetState::Sleeping{0.1}else{0.05}}else{1.0})};
@@ -4290,7 +4303,7 @@ impl App {
             page_transition,
             water_view_transition,
             // 常驻动画按环境帧交付，结束时交付一次完整的最终画面。
-            interactive_transition:interactive_transition || canvas_animating || pinned_animation_ended,
+            interactive_transition:interactive_transition || rain_motion || canvas_animating || pinned_animation_ended,
             #[cfg(feature="sdk-js")]
             plugin_action_changed:self.plugins.take_action_update(),
             #[cfg(not(feature="sdk-js"))]
@@ -4735,8 +4748,8 @@ impl App {
             model::Skin::GlassLight=>{let [r,g,b]=glass::LIGHT_GROUND.map(|v|(v*255.0).round() as u8);Color32::from_rgba_unmultiplied(r,g,b,alpha)}
             model::Skin::Cream=>{let [r,g,b]=crate::skin_paint::CREAM.paper;Color32::from_rgb(r,g,b)}
             model::Skin::Classic=>Color32::BLACK,
-            model::Skin::StarRain|model::Skin::DeepSea|model::Skin::Snow|model::Skin::Rain=>crate::animated_skin::BASE,
-            model::Skin::GlassLens=>Color32::from_rgba_unmultiplied(16,17,22,174),
+            model::Skin::StarRain|model::Skin::DeepSea|model::Skin::Rain=>crate::animated_skin::BASE,
+            model::Skin::GlassLens|model::Skin::Snow=>Color32::from_rgba_unmultiplied(16,17,22,174),
             model::Skin::Fluid=>self.fluid.compose(0.5,0.5,1.0,1.0,0.0),
         }
     }
@@ -6115,7 +6128,7 @@ impl App {
             TIME_ISLAND_PAGE => self.page_time_island(c,&actions,env,cmds),
             BLUETOOTH_PAGE => self.page_wireless(c,env),
             OFFICE_PAGE => self.page_office(c,env,cmds),
-            CALENDAR_PAGE => self.page_calendar(c,header,env),
+            CALENDAR_PAGE => self.page_calendar(c,header,env,0),
             _ => self.page_settings(c),
         }
     }
