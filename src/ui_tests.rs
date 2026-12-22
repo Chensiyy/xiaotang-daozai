@@ -1877,6 +1877,7 @@ struct H {
     fullscreen_game: bool,
     calendar_date: (&'static str, &'static str),
     island_hotkey_pressed: bool,
+    pub(crate) office_hotkey_pressed: bool,
     browser_at_top: Option<bool>,
     shown: Option<crate::clock_zone::ShownTime>,
     opaque_surface: bool,
@@ -1901,7 +1902,7 @@ impl H {
         std::env::set_var("DAOZAI_DATA_DIR", &dir);
         let ctx = egui::Context::default();
         let app = App::new(&ctx, Options { fetch_lyrics: false, pet_idle: 1e9 });
-        Self { ctx, app, t: 0.0, cursor_icon:Default::default(),cursor: None,cmds:vec![],region:Rect::NOTHING,hit:Rect::NOTHING,watch_outside_hover:false,click_through:false,top_bar_notice:None,animating:false,interactive_transition:false,shapes:Vec::new(), bt:Vec::new(),receivers:Vec::new(),media:Default::default(),power:(None,false),network:None,system_idle:None,screen_locked:false,fullscreen:false,fullscreen_game:false,calendar_date:("2026-10-28","10月28日 周三"),island_hotkey_pressed:false,browser_at_top:None,shown:None,opaque_surface:false,handoff_hidden:false,has_glass:false,file_drop_zone:None,hovered_files:vec![],dropped_files:vec![] }
+        Self { ctx, app, t: 0.0, cursor_icon:Default::default(),cursor: None,cmds:vec![],region:Rect::NOTHING,hit:Rect::NOTHING,watch_outside_hover:false,click_through:false,top_bar_notice:None,animating:false,interactive_transition:false,shapes:Vec::new(), bt:Vec::new(),receivers:Vec::new(),media:Default::default(),power:(None,false),network:None,system_idle:None,screen_locked:false,fullscreen:false,fullscreen_game:false,calendar_date:("2026-10-28","10月28日 周三"),island_hotkey_pressed:false,office_hotkey_pressed:false,browser_at_top:None,shown:None,opaque_surface:false,handoff_hidden:false,has_glass:false,file_drop_zone:None,hovered_files:vec![],dropped_files:vec![] }
     }
     fn frame(&mut self, events: Vec<egui::Event>) {
         self.frame_at_refresh(events, 60.0);
@@ -1941,6 +1942,7 @@ impl H {
             idle_seconds:self.system_idle,
             screen_locked:self.screen_locked,
             island_hotkey_pressed: std::mem::take(&mut self.island_hotkey_pressed),
+            office_hotkey_pressed: std::mem::take(&mut self.office_hotkey_pressed),
             fullscreen_hidden:self.fullscreen && activity.hides_island(&self.app.settings, Some(monitor), false) && !self.app.touch_revealed(),
             browser_at_top:self.browser_at_top,
             opaque_surface:self.opaque_surface,
@@ -15056,6 +15058,8 @@ mod quota_plugin_ui_tests;
 mod module_settings_tests;
 #[path="module_mail_tests.rs"]
 mod module_mail_tests;
+#[path="office_ui_tests.rs"]
+mod office_ui_tests;
 #[path="module_reminder_tests.rs"]
 mod module_reminder_tests;
 #[cfg(feature="sdk-js")]

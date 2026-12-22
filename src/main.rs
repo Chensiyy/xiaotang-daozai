@@ -178,11 +178,19 @@ impl Shell {
     }
 
     #[cfg(windows)]
-    fn sync_capture_exclusion(app: &mut App, window: Option<&mut daozai::native::Window>) -> bool {
+    fn sync_capture_exclusion(app: &mut App, mut window: Option<&mut daozai::native::Window>) -> bool {
         #[cfg(feature = "sdk-material")]
         if app.material_capture_forced {
             app.capture_exclusion_request = None;
             return false;
+        }
+        // 演示保护只临时隐藏，不改动用户保存的「截图和录屏时隐藏」。
+        let protecting = app.office_protecting();
+        if let Some(window) = window.as_deref_mut().filter(|_| app.office_capture_changed(protecting)) {
+            window.set_capture_exclusion(protecting || app.settings.exclude_from_capture);
+            if window.take_capture_exclusion_error().is_some() && protecting {
+                app.say(daozai::tr!("消息已暂存，但岛仔仍会出现在共享画面里", "Messages are held, but Daozai is still visible in screen sharing"));
+            }
         }
         let was_enabled = app.settings.exclude_from_capture;
         let requested = app.capture_exclusion_request.take();
@@ -190,7 +198,7 @@ impl Shell {
         let error = match window {
             Some(window) => window.take_capture_exclusion_error().or_else(|| {
                 requested.and_then(|enabled| {
-                    window.set_capture_exclusion(enabled);
+                    window.set_capture_exclusion(enabled || protecting);
                     window.take_capture_exclusion_error()
                 })
             }),
@@ -215,7 +223,7 @@ impl Shell {
     fn restore_capture_preference(app: &mut App, window: Option<&mut daozai::native::Window>) {
         app.material_capture_forced = false;
         if let Some(window) = window {
-            window.restore_capture_exclusion(app.settings.exclude_from_capture);
+            window.restore_capture_exclusion(app.settings.exclude_from_capture || app.office_protecting());
             app.capture_exclusion_error = window.take_capture_exclusion_error();
         }
     }
@@ -356,7 +364,7 @@ impl Shell {
             window
         };
         #[cfg(all(windows, feature = "sdk-js", feature = "sdk-material"))]
-        let builtin_lens = app.effective_skin() == daozai::model::Skin::GlassLens;
+        let builtin_lens = app.effective_skin().is_lens();
         #[cfg(all(windows, feature = "sdk-material"))]
         if let Some(error) = daozai::material::take_startup_failure() {
             #[cfg(feature = "sdk-js")]
@@ -629,6 +637,10 @@ impl Shell {
             recording: false,
             island_hotkey_pressed: {
                 #[cfg(windows)] { self.native.as_ref().is_some_and(|window| window.take_island_hotkey()) }
+                #[cfg(not(windows))] { false }
+            },
+            office_hotkey_pressed: {
+                #[cfg(windows)] { self.native.as_ref().is_some_and(|window| window.take_office_hotkey()) }
                 #[cfg(not(windows))] { false }
             },
             fullscreen_hidden: {
@@ -1507,6 +1519,15 @@ impl eframe::App for Shell {
         #[cfg(windows)]
         daozai::native::set_mouse_passthrough_key(self.app.active_mouse_passthrough_key());
         let settings_cost=settings_start.elapsed();
+        #[cfg(windows)]
+        {
+            self.app.sync_office_watch(ctx);
+            if let Some(key) = self.app.office_hotkey_change() {
+                let applied = self.native.as_ref().is_some_and(|window| window.set_office_hotkey(key.as_deref()));
+                self.app.office_hotkey_result(applied);
+                ctx.request_repaint_of(App::settings_viewport_id());
+            }
+        }
         #[cfg(windows)]
         if Self::sync_capture_exclusion(&mut self.app, self.native.as_mut()) {
             ctx.request_repaint();

@@ -30,6 +30,9 @@ mod capture;
 
 const SUBCLASS_ID: usize = 0x4E55_5341; // "DAOZAI"
 const ISLAND_HOTKEY_IDS: [i32; 2] = [0x4440, 0x4441];
+const OFFICE_HOTKEY_IDS: [i32; 2] = [0x4450, 0x4451];
+type HotkeySlot = std::thread::LocalKey<std::cell::Cell<Option<(HWND, i32, KeyCombination)>>>;
+type HotkeyFlag = std::thread::LocalKey<std::cell::Cell<bool>>;
 #[allow(dead_code)]
 const WS_EX_NOREDIRECTIONBITMAP: isize = 0x0020_0000;
 
@@ -88,6 +91,8 @@ thread_local! {
     static CLICK_THROUGH_HOLD: std::cell::Cell<ClickThroughHold> = std::cell::Cell::new(ClickThroughHold::default());
     static ISLAND_HOTKEY: std::cell::Cell<Option<(HWND, i32, KeyCombination)>> = const { std::cell::Cell::new(None) };
     static ISLAND_HOTKEY_PRESSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static OFFICE_HOTKEY: std::cell::Cell<Option<(HWND, i32, KeyCombination)>> = const { std::cell::Cell::new(None) };
+    static OFFICE_HOTKEY_PRESSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static PAGE_WHEEL_TARGET: std::cell::Cell<Option<(HWND,RECT)>> = const { std::cell::Cell::new(None) };
     static RESIZING_CROP: std::cell::Cell<Option<(HWND,bool)>> = const { std::cell::Cell::new(None) };
     /// 触摸展开会话期间临时安装的空白点击监看钩子（只在会话内安装，避免常驻全局鼠标钩子）。
@@ -672,8 +677,10 @@ unsafe extern "system" fn subclass(
     _id: usize,
     _data: usize,
 ) -> LRESULT {
-    if msg == WM_HOTKEY && ISLAND_HOTKEY.get().is_some_and(|(owner, id, _)| owner == hwnd && wp.0 == id as usize) {
-        ISLAND_HOTKEY_PRESSED.set(!ISLAND_HOTKEY_PRESSED.get());
+    let bound = |slot: &'static HotkeySlot| msg == WM_HOTKEY && slot.get().is_some_and(|(owner, id, _)| owner == hwnd && wp.0 == id as usize);
+    let pressed: Option<&'static HotkeyFlag> = if bound(&ISLAND_HOTKEY) { Some(&ISLAND_HOTKEY_PRESSED) } else if bound(&OFFICE_HOTKEY) { Some(&OFFICE_HOTKEY_PRESSED) } else { None };
+    if let Some(pressed) = pressed {
+        pressed.set(!pressed.get());
         FG_CONTEXT.with_borrow(|context| {
             if let Some(context) = context { context.request_repaint_of(eframe::egui::ViewportId::ROOT); }
         });
@@ -988,6 +995,17 @@ impl Window {
     pub fn take_island_hotkey(&self) -> bool {
         ISLAND_HOTKEY_PRESSED.replace(false)
     }
+
+    /// 快捷输入的全局快捷键；`None` 表示注销。
+    pub fn set_office_hotkey(&self, value: Option<&str>) -> bool {
+        let shortcut = match value.map(KeyCombination::parse_island) {
+            Some(None) => return false,
+            shortcut => shortcut.flatten(),
+        };
+        bind_hotkey(self.hwnd, shortcut, &OFFICE_HOTKEY, &OFFICE_HOTKEY_PRESSED, OFFICE_HOTKEY_IDS)
+    }
+
+    pub fn take_office_hotkey(&self) -> bool { OFFICE_HOTKEY_PRESSED.replace(false) }
 
     pub fn capture_exclusion_supported() -> bool { capture::supported() }
 
@@ -1851,10 +1869,14 @@ impl Window {
 }
 
 fn set_island_hotkey(hwnd: HWND, shortcut: Option<KeyCombination>) -> bool {
-    let previous = ISLAND_HOTKEY.get().filter(|(owner, _, _)| *owner == hwnd);
+    bind_hotkey(hwnd, shortcut, &ISLAND_HOTKEY, &ISLAND_HOTKEY_PRESSED, ISLAND_HOTKEY_IDS)
+}
+
+fn bind_hotkey(hwnd: HWND, shortcut: Option<KeyCombination>, slot: &'static HotkeySlot, pressed: &'static HotkeyFlag, ids: [i32; 2]) -> bool {
+    let previous = slot.get().filter(|(owner, _, _)| *owner == hwnd);
     if previous.map(|(_, _, key)| key) == shortcut { return true; }
     let next = shortcut.map(|shortcut| {
-        let [first, second] = ISLAND_HOTKEY_IDS;
+        let [first, second] = ids;
         let id = if previous.is_some_and(|(_, id, _)| id == first) { second } else { first };
         (hwnd, id, shortcut)
     });
@@ -1869,14 +1891,15 @@ fn set_island_hotkey(hwnd: HWND, shortcut: Option<KeyCombination>) -> bool {
             return false;
         }
     }
-    ISLAND_HOTKEY.set(next);
-    ISLAND_HOTKEY_PRESSED.set(false);
+    slot.set(next);
+    pressed.set(false);
     true
 }
 
 impl Drop for Window {
     fn drop(&mut self) {
         set_island_hotkey(self.hwnd, None);
+        bind_hotkey(self.hwnd, None, &OFFICE_HOTKEY, &OFFICE_HOTKEY_PRESSED, OFFICE_HOTKEY_IDS);
         self.set_page_scroll_area(None,1.0);
         self.set_touch_blank_watch(false);
         if CLICK_THROUGH_HOLD.get().hwnd == self.hwnd {

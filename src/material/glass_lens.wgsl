@@ -99,6 +99,133 @@ fn studio_reflections(uv: vec2<f32>, size: vec2<f32>, phase: f32, open: f32, dis
     return shaped * (1.0 - smoothstep(0.0, 24.0, d));
 }
 
+// ---------- 活天光：同一块透镜，光线、水珠和积雪由时间与天气给出 ----------
+fn day_hash(q: vec2<f32>) -> f32 {
+    var v = fract(q * vec2<f32>(123.34, 456.21));
+    v += dot(v, v + 45.32);
+    return fract(v.x * v.y);
+}
+fn day_hash3(q: vec2<f32>) -> vec3<f32> {
+    return vec3<f32>(day_hash(q), day_hash(q + 17.1), day_hash(q + 41.7));
+}
+fn day_noise(q: vec2<f32>) -> f32 {
+    let i = floor(q);
+    let f = fract(q);
+    let s = f * f * (3.0 - 2.0 * f);
+    return mix(mix(day_hash(i), day_hash(i + vec2<f32>(1.0, 0.0)), s.x),
+        mix(day_hash(i + vec2<f32>(0.0, 1.0)), day_hash(i + 1.0), s.x), s.y);
+}
+fn fall(high: f32, low: f32, v: f32) -> f32 {
+    return 1.0 - smoothstep(low, high, v);
+}
+fn day_pick(a: vec4<f32>, b: vec4<f32>) -> vec4<f32> {
+    return select(a, b, b.z > a.z);
+}
+// 停在玻璃上的小水珠：xy 为珠内坐标，z 为覆盖，w 为半径。
+fn day_bead(q: vec2<f32>, s: f32, k: f32, t: f32) -> vec4<f32> {
+    let h = day_hash3(floor(q / s) + k);
+    let life = fract(t * 0.045 + h.z);
+    let r = (0.11 + 0.2 * h.x) * smoothstep(0.0, 0.12, life) * fall(1.0, 0.85, life);
+    var v = fract(q / s) - 0.5 - (h.xy - 0.5) * 0.55;
+    v.y *= 0.88;
+    return vec4<f32>(v / max(r, 0.01), fall(r, r * 0.72, length(v)) * step(0.02, r) * step(0.3, h.y), r * s);
+}
+// 顺着玻璃滑下来的水珠和它留下的细小水迹。
+fn day_run(q: vec2<f32>, w: f32, height: f32, t: f32) -> vec4<f32> {
+    let id = floor(q.x / w);
+    let h = day_hash3(vec2<f32>(id, 2.0));
+    var y = fract(t * (0.045 + 0.05 * h.x) + h.y);
+    y = (y + 0.035 * sin(y * 31.0)) * (height + 90.0) - 30.0;
+    let x = (id + 0.5) * w + (h.z - 0.5) * w * 0.5 + sin(q.y * 0.09 + h.x * 9.0) * 1.6;
+    var v = q - vec2<f32>(x, y);
+    let r = 2.6 + 1.8 * h.z;
+    v.y *= select(1.0, 0.62, v.y < 0.0);
+    let head = vec4<f32>(v / r, fall(r, r * 0.72, length(v)), r);
+    let above = y - q.y;
+    let s = 1.7 * fall(110.0, 0.0, above) * step(5.0, above);
+    let z = vec2<f32>(q.x - x, (q.y - floor(q.y / 12.0) * 12.0) - 6.0);
+    return day_pick(head, vec4<f32>(z / max(s, 0.01), select(0.0, fall(s, s * 0.6, length(z)), s > 0.3), s));
+}
+fn day_blur(p: vec2<f32>, r: f32) -> vec3<f32> {
+    var sum = sample_backdrop(p) * 2.0;
+    for (var i = 0; i < 8; i += 1) {
+        let a = f32(i) * 0.7853982;
+        sum += sample_backdrop(p + vec2<f32>(cos(a), sin(a)) * r * (0.55 + 0.45 * f32(i % 2)));
+    }
+    return sum * 0.1;
+}
+fn daylight(p: vec2<f32>, distance: f32, normal: vec2<f32>, ppp: f32, seam: f32) -> vec4<f32> {
+    let t = frame.env.x * param(0u);
+    let toward = normalize(vec2<f32>(param(3u), param(4u)) + vec2<f32>(0.0001, 0.0));
+    let sun = vec3<f32>(param(5u), param(6u), param(7u));
+    let rain = param(8u);
+    let snow = param(9u);
+    let half_size = max(frame.body.zw * 0.5, vec2<f32>(1.0));
+    let local = (p - frame.body.xy) / ppp;
+    let relative = (p - frame.body.xy - half_size) / half_size;
+    let depth = max(-distance, 0.0) / ppp;
+    let middle = min(half_size.x, half_size.y) / ppp;
+    // 法线在中轴处会突变，宽光在到达中轴前收完。
+    let inward = 1.0 - smoothstep(middle * 0.15, middle * 0.92, depth);
+    let edge = exp(-depth / 6.0) * seam * inward;
+    let open = smoothstep(0.0, 1.0, frame.shape.y);
+    let base = mix(vec3<f32>(0.050, 0.060, 0.088), vec3<f32>(param(10u), param(11u), param(12u)), 0.09);
+    let alpha = 1.0 - smoothstep(-0.65, 0.65, distance);
+    let plate = param(1u) < 0.5;
+
+    var color = base;
+    if (plate) {
+        let bent = day_blur(p - normal * edge * 15.0 * ppp, 7.0 * ppp);
+        let bright = dot(bent, vec3<f32>(0.2126, 0.7152, 0.0722));
+        color = mix(bent, base, clamp(0.70 + 0.14 * smoothstep(0.3, 1.0, bright) - edge * 0.16, 0.0, 1.0));
+    }
+    let lit = max(dot(normal, toward), 0.0);
+    let back = max(-dot(normal, toward), 0.0);
+    let along = dot(relative, toward) * 0.8;
+    color += sun * seam * (lit * lit * exp(-depth / 1.5) * 0.95 + lit * exp(-depth / 15.0) * inward * 0.30
+        + back * back * exp(-depth / 1.1) * 0.32 + 0.05 * exp(-depth));
+    let glow = (along - 0.68 - 0.05 * sin(t * 0.35)) * 2.7;
+    let sheen = (along + 0.12 + 0.05 * sin(t * 0.27)) * 9.0;
+    color += sun * (0.13 * exp(-glow * glow) + 0.045 * exp(-sheen * sheen));
+
+    if (rain > 0.0) {
+        let drop = day_pick(day_pick(day_bead(local, 13.0, 1.0, t), day_bead(local + 5.0, 23.0, 4.0, t)),
+            day_run(local, 37.0, half_size.y * 2.0 / ppp, t));
+        let q = drop.xy;
+        let cover = drop.z * rain * smoothstep(0.0, 3.0, depth);
+        if (cover > 0.001) {
+            let z = sqrt(max(1.0 - dot(q, q), 0.0));
+            var lens = base;
+            if (plate) { lens = mix(sample_backdrop(p - q * drop.w * 6.0 * ppp), base, 0.45); }
+            let glint = pow(max(dot(normalize(vec3<f32>(q, z + 0.2)), normalize(vec3<f32>(toward, 0.9))), 0.0), 22.0);
+            lens = (lens + sun * glint + 0.12 * smoothstep(0.2, 1.0, q.y)) * (0.62 + 0.38 * z);
+            // 展开后给文字让路，水珠主要留在边缘。
+            color = mix(color, lens, cover * mix(0.8, mix(0.24, 0.7, exp(-depth / 10.0)), open));
+        }
+    }
+    if (snow > 0.0) {
+        color = mix(color, vec3<f32>(0.86, 0.92, 1.0), snow * 0.20 * day_noise(local * 0.05 + t * 0.08) * exp(-depth / 26.0) * seam);
+        for (var i = 0; i < 2; i += 1) {
+            let f = f32(i);
+            let s = 30.0 + f * 22.0;
+            let q = local + vec2<f32>(sin(t * 0.5 + local.y * 0.02 + f) * 5.0, -t * (7.0 + f * 5.0));
+            let h = day_hash3(floor(q / s) + f * 9.0);
+            let r = 0.7 + f * 0.5 + 0.5 * h.z;
+            color = mix(color, vec3<f32>(1.0), snow * 0.42 * fall(r, r * 0.3, length(fract(q / s) * s - s * (0.2 + 0.6 * h.xy))) * smoothstep(1.0, 4.0, depth));
+        }
+        // 看得见的那条边积一层雪。
+        let ledge = smoothstep(0.35, 0.9, normal.y * param(13u));
+        let height = 1.0 + 3.0 * day_noise(vec2<f32>(local.x * 0.06, 2.0)) + 1.0 * day_noise(vec2<f32>(local.x * 0.2, 5.0));
+        color = mix(color, mix(vec3<f32>(0.97, 0.98, 1.0), vec3<f32>(0.70, 0.80, 0.93), clamp(depth / height, 0.0, 1.0)),
+            snow * ledge * seam * fall(height + 0.7, height - 0.7, depth));
+    }
+    // 细微颗粒避免暗部渐变出现色带。
+    color += (day_hash(p + fract(t)) - 0.5) * 0.010;
+    color = clamp(color, vec3<f32>(0.0), vec3<f32>(1.0));
+    let opacity = select(0.90, 1.0, plate) * alpha;
+    return vec4<f32>(color * opacity, opacity);
+}
+
 fn material(i : MaterialIn) -> vec4<f32> {
     let p = i.px;
     let distance = body_sdf_exact(p);
@@ -129,6 +256,10 @@ fn material(i : MaterialIn) -> vec4<f32> {
         body_sdf_exact(p + step_y) - body_sdf_exact(p - step_y)
     );
     let normal = gradient / max(length(gradient), 0.001);
+
+    if (param(2u) > 0.5) {
+        return daylight(p, distance, normal, ppp, bevel_strength);
+    }
 
     // 极简横竖条使用同一条沿长边滑动的反光。
     let axis = select(uv.y, uv.x, size.x >= size.y);

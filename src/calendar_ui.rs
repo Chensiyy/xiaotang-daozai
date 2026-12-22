@@ -123,7 +123,7 @@ fn draw_calendar_annotation(c:&Card,lunar:&crate::lunar_calendar::LunarDate) {
     }
 }
 
-fn calendar_today(env: &Env) -> NaiveDate {
+pub(crate) fn calendar_today(env: &Env) -> NaiveDate {
     NaiveDate::parse_from_str(&env.today,"%Y-%m-%d").unwrap_or_else(|_|chrono::Local::now().date_naive())
 }
 
@@ -133,7 +133,7 @@ fn event_time(event: &mail::Meeting, day: NaiveDate) -> String {
     else {chrono::DateTime::from_timestamp(event.start,0).unwrap().with_timezone(&chrono::Local).format("%H:%M").to_string()}
 }
 
-fn calendar_now(env:&Env)->i64{
+pub(crate) fn calendar_now(env:&Env)->i64{
     chrono::NaiveDateTime::parse_from_str(&format!("{} {}",env.today,env.clock),"%Y-%m-%d %H:%M:%S").ok()
             .and_then(|at|at.and_local_timezone(chrono::Local).earliest()).map(|at|at.timestamp()).unwrap_or_else(||chrono::Local::now().timestamp())
 }

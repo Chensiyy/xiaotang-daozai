@@ -660,6 +660,56 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "需要本机 Direct3D 12，导出活天光各种天气的实际折射效果"]
+    fn dx12_daylight_scenes_stay_readable() {
+        use crate::daylight::{light, Scene};
+        let state = dx12_state();
+        let mut pipeline = Pipeline::new(&state, super::super::GLASS_LENS_SHADER).unwrap();
+        let blue_first = matches!(state.target_format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
+        let mut revision = 0;
+        for scene in Scene::ALL {
+            for (name, size, open) in [("bar", [420.0, 60.0], 0.0), ("panel", [900.0, 380.0], 1.0)] {
+                let (width, height) = (1024_usize, size[1] as usize + 60);
+                let capture = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width as f32, height as f32));
+                let body = egui::Rect::from_min_size(egui::pos2((width as f32 - size[0]) / 2.0, 0.0), egui::vec2(size[0], size[1]));
+                let geometry = super::super::Geometry::from_rects(body, capture, (0, 0), 1.0).unwrap();
+                let mut bgra = Vec::new();
+                for y in 0..height { for x in 0..width {
+                    let page = x > 90 && x < 700;
+                    let ink = page && y % 26 > 16 && x > 140 && x < 560 + (y / 26 * 37) % 90;
+                    bgra.extend_from_slice(&if ink { [92, 78, 70, 255] } else if page { [250, 249, 248, 255] } else { [178, 132, 74, 255] });
+                } }
+                revision += 1;
+                let plate = CleanPlate { geometry, bgra, brightness: 0.7, revision };
+                let params = light(scene, "12:00:00", None).params(true, Dock::Top, false);
+                let mut frame = Frame {
+                    capture: [0.0, 0.0, width as f32, height as f32], body: geometry.body, shape: [if open > 0.0 { 52.0 } else { 24.0 }, open, -1.0, -1.0],
+                    notch: [0.0, 20.0, 1.0, 0.0], env: [7.3, 0.7, 2.0, 1.0], ..Default::default()
+                };
+                for (index, value) in params.into_iter().enumerate() { frame.params[index / 4][index % 4] = value; }
+                let shape = pipeline.callback(capture, frame, Some(&plate), Dock::Top).unwrap();
+                let mut pixels = render_pixels(&state, capture, shape);
+                if open > 0.0 {
+                    // 白字区域的平均底色要够暗。
+                    let mut total = 0_u64;
+                    let mut count = 0_u64;
+                    for y in 60..size[1] as usize - 60 { for x in 140..880 { let at = (y * width + x) * 4; total += pixels[at..at + 3].iter().map(|&v| u64::from(v)).sum::<u64>(); count += 3; } }
+                    assert!(total / count < 105, "{scene:?} 底色过亮：{}", total / count);
+                }
+                if let Some(dir) = std::env::var_os("DAOZAI_DAYLIGHT_PREVIEW") {
+                    for (pixel, behind) in pixels.chunks_exact_mut(4).zip(plate.bgra.chunks_exact(4)) {
+                        if blue_first { pixel.swap(0, 2); }
+                        let keep = 255 - u16::from(pixel[3]);
+                        for index in 0..3 { pixel[index] = pixel[index].saturating_add((u16::from(behind[2 - index]) * keep / 255) as u8); }
+                        pixel[3] = 255;
+                    }
+                    image::save_buffer(std::path::Path::new(&dir).join(format!("gpu-{}-{name}.png", scene.key())), &pixels, width as u32, height as u32, image::ColorType::Rgba8).unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "需要本机 Direct3D 12，显式检查展开态光纹是否贴合岛体"]
     fn dx12_lens_expanded_reflections_follow_the_island() {
         let state = dx12_state();

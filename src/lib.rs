@@ -47,6 +47,7 @@ mod lunar_calendar;
 mod calendar_editor;
 pub mod glass;
 mod animated_skin;
+pub mod daylight;
 pub mod skin_paint;
 pub mod icons;
 pub mod input;
@@ -57,6 +58,7 @@ mod lyrics_style;
 #[cfg(feature="sdk-js")]
 pub(crate) mod music_bar;
 pub(crate) mod meeting_link;
+pub mod office;
 pub mod mail;
 pub mod mail_format;
 mod mail_reader;
