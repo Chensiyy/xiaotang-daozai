@@ -1701,7 +1701,7 @@ fn expanded_settings_routes_preserve_inline_controls(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     for (page,tab) in crate::app::PAGE_SETTINGS_TABS.into_iter().enumerate(){
         let mut h=H::new();h.app.set_page_visible(page,true);h.app.show_page(page);h.hover(H::local(200.0,40.0),1.0);
-        h.click(H::local(394.0,18.0));
+        h.click(H::local(394.0+(h.app.panel_width()-PW)/2.0,18.0));
         assert!(h.app.settings_open,"页面 {page} 应打开设置窗口");
         assert_eq!(h.app.settings_tab,tab);assert_eq!(h.app.page,page);
         assert!(h.app.subpage.is_none());
@@ -1912,8 +1912,9 @@ impl H {
     }
     fn frame_at_clock(&mut self, events: Vec<egui::Event>, hz: f64, clock: &str) -> std::time::Duration {
         self.t += 1.0 / hz;
+        let canvas = self.window();
         let raw = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(crate::app::CANVAS_W, WIN_H))),
+            screen_rect: Some(Rect::from_min_size(canvas.min, canvas.size() + Vec2::new(crate::app::CANVAS_W - WIN_W, 0.0))),
             time: Some(self.t),
             predicted_dt: (1.0 / hz) as f32,
             events,
@@ -1962,7 +1963,7 @@ impl H {
         let mut repaint_after=std::time::Duration::ZERO;
         let output = self.ctx.run(raw, |ctx| {
             egui::CentralPanel::default().frame(egui::Frame::new()).show(ctx, |ui| {
-                let win = Rect::from_min_size(ui.max_rect().min,Vec2::new(WIN_W,WIN_H));
+                let win = canvas;
                 let frame=app.frame(ui, win, &env);*region=frame.region;*hit=frame.hit;*click_through=frame.click_through;*top_bar_notice=frame.top_bar_notice;*animating=frame.animating;*interactive_transition=frame.interactive_transition;*file_drop_zone=frame.file_drop_zone;*handoff_hidden=frame.handoff_hidden;*has_glass=frame.glass.is_some();cmds.extend(frame.cmds);
                 repaint_after=frame.repaint_after;
             });
@@ -2008,6 +2009,11 @@ impl H {
         self.picker_frame(vec![egui::Event::PointerMoved(point)]);
         for pressed in [true,false]{self.picker_frame(vec![egui::Event::PointerButton{pos:point,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()}]);}
     }
+    /// 岛体画布：开了工作台时更大，中线不变，其他页面的坐标照旧。
+    fn window(&self) -> Rect {
+        let size = if self.app.office_on() { Vec2::new(self.app.canvas_width(), self.app.canvas_height()) } else { Vec2::new(WIN_W, WIN_H) };
+        Rect::from_min_size(Pos2::new((WIN_W - size.x) / 2.0, 0.0), size)
+    }
     fn local(x: f32, y: f32) -> Pos2 {
         Pos2::new((WIN_W - PW) / 2.0 + x, y)
     }
@@ -2048,11 +2054,12 @@ fn island_drag_frame(h:&mut H,bounds:crate::display_layout::Bounds,ppp:f32,point
 fn island_drag_input(h:&mut H,bounds:crate::display_layout::Bounds,ppp:f32,pointer:Option<Pos2>,button:Option<(bool,Pos2)>)->Rect {
     use crate::{display_layout,side_dock};
     let dock=h.app.settings.dock;
-    let (width,height)=if dock.is_side(){(side_dock::SIDE_W,side_dock::SIDE_H)}else{(WIN_W,h.app.canvas_height())};
+    let canvas=h.app.canvas(h.app.canvas_width());
+    let (width,height)=if dock.is_side(){canvas.side}else{(canvas.width,canvas.height)};
     let offset=h.app.placement_offset();
     let (x,y)=if let Some((center,height))=h.app.taskbar_placement(){Some((center-(width*ppp/2.0).round() as i32,bounds.bottom-(height*ppp).round() as i32))}
         else if dock.is_side(){display_layout::side_origin(bounds,dock,(width,height),side_dock::SIDE_HALF_EXTENT,ppp,offset)}
-        else{display_layout::horizontal_origin(bounds,dock,ppp,offset)}.unwrap();
+        else{display_layout::canvas_origin(bounds,dock,ppp,offset,&canvas)}.unwrap();
     let screen=Rect::from_min_max(Pos2::new((bounds.left-x) as f32/ppp,(bounds.top-y) as f32/ppp),Pos2::new((bounds.right-x) as f32/ppp,(bounds.bottom-y) as f32/ppp));
     let cursor=pointer.map(|p|p+screen.min.to_vec2());
     let mut events=Vec::new();
@@ -4674,7 +4681,7 @@ fn music_header_shortcut_returns_from_every_page_without_controlling_playback() 
         h.app.set_page_visible(crate::app::PERFORMANCE_PAGE,true);h.app.set_page_visible(crate::app::OFFICE_PAGE,true);
         for page in 1..crate::app::PAGE_NAMES.len() {
             h.app.show_page(page);h.hover(H::local(300.0,60.0),0.8);h.cmds.clear();
-            h.click(H::local(if page==3 {339.0}else{367.0},18.0));
+            h.click(H::local(if page==3 {339.0}else{367.0}+(h.app.panel_width()-PW)/2.0,18.0));
             assert_eq!(h.app.page,0,"播放状态 {playing} 时应从页面 {page} 直达音乐页");
             assert!(h.app.open);assert!(!h.app.settings_open);assert_eq!(h.app.media.playing,playing);
             assert!(h.cmds.iter().all(|cmd|!matches!(cmd,crate::app::Cmd::Media(_)|crate::app::Cmd::MusicVolume(..))),"返回音乐页不能改变播放或音量");
@@ -8886,7 +8893,8 @@ fn todo_notice_view_locates_the_reminded_task() {
 
 fn frame_control_draw(h:&mut H,cursor:Option<Pos2>,events:Vec<egui::Event>) {
     use crate::side_dock::{SIDE_H,SIDE_W};
-    let size=if h.app.settings.dock.is_side(){Vec2::new(SIDE_W,SIDE_H)}else{Vec2::new(WIN_W,WIN_H)};
+    let canvas=h.app.canvas(h.app.canvas_width());
+    let size=if h.app.settings.dock.is_side(){Vec2::from(canvas.side).max(Vec2::new(SIDE_W,SIDE_H))}else{Vec2::new(canvas.width,canvas.height.max(WIN_H))};
     let ppp=1.25*h.app.settings.island_scale();
     h.t+=1.0/120.0;
     let env=Env{t:h.t,clock:"09:41:00".into(),today:"2026-10-28".into(),cursor,media:h.media.clone(),
@@ -9094,14 +9102,15 @@ fn page_arrows_stay_at_same_position_across_pages_and_docks() {
         h.app.show_page(pages[0]);
         for _ in 0..100 {frame_control_draw(&mut h,None,vec![]);}
 
-        let arrow_rects=|h:&H| ["nav-l","nav-r"].map(|id| {
-            let rect=h.ctx.read_response(egui::Id::new(("card",true,id)))
-                .expect("展开后应显示翻页箭头").interact_rect;
-            assert!((rect.size()-Vec2::splat(26.0)).length()<0.01);
-            rect
-        });
-        let fixed=arrow_rects(&h);
+        let arrow_rect=|h:&H,index:usize| h.ctx.read_response(egui::Id::new(("card",true,["nav-l","nav-r"][index]))).map(|hit|hit.interact_rect);
         for (arrow,targets) in [(1,pages[1..].to_vec()),(0,pages[..pages.len()-1].iter().rev().copied().collect())] {
+            // 鼠标移开后重新展开，从面板自己的箭头位置开始点。
+            for _ in 0..200 {frame_control_draw(&mut h,None,vec![egui::Event::PointerGone]);}
+            let page=h.app.page();
+            h.app.show_page(page);
+            for _ in 0..100 {frame_control_draw(&mut h,None,vec![]);}
+            let (fixed,width)=([0,1].map(|index|arrow_rect(&h,index).expect("展开后应显示翻页箭头")),h.app.page_width.pos);
+            assert!(fixed.iter().all(|rect|(rect.size()-Vec2::splat(26.0)).length()<0.01));
             let pos=fixed[arrow].center();
             frame_control_draw(&mut h,Some(pos),vec![egui::Event::PointerMoved(pos)]);
             for target in targets {
@@ -9113,9 +9122,12 @@ fn page_arrows_stay_at_same_position_across_pages_and_docks() {
                 assert_eq!(h.app.page(),target,"{dock:?} 停靠时应能在同一个位置连续点击翻页");
                 for _ in 0..20 {
                     frame_control_draw(&mut h,Some(pos),vec![]);
-                    for (actual,expected) in arrow_rects(&h).into_iter().zip(fixed) {
+                    // 工作台更宽，鼠标下的箭头留在原处，另一侧跟着面板走。
+                    for (index,expected) in fixed.into_iter().enumerate() {
+                        if index!=arrow && width.max(h.app.page_width.pos)>PW+0.01 {continue;}
+                        let actual=arrow_rect(&h,index).unwrap_or_else(||panic!("{dock:?} 第 {target} 页没有箭头 {index}/{arrow}"));
                         assert!((actual.center()-expected.center()).length()<0.01,
-                            "{dock:?} 停靠切到第 {target} 页时，翻页箭头位置发生移动");
+                            "{dock:?} 停靠切到第 {target} 页时，翻页箭头 {index}/{arrow} 位置发生移动 {actual:?} {expected:?}");
                     }
                 }
             }

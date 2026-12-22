@@ -61,6 +61,7 @@ struct Shell {
     taskbar_watch: Option<daozai::taskbar_lane::Watch>,
     #[cfg(windows)]
     placed_lane: Option<(i32, f32)>,
+    #[cfg(windows)] placed_canvas: Option<daozai::display_layout::Canvas>,
     /// OLED 像素偏移当前实际使用的位移；展开、拖拽、隐藏时保持不变。
     #[cfg(windows)]
     oled_shift: (i32, i32),
@@ -445,6 +446,7 @@ impl Shell {
             taskbar_watch: None,
             #[cfg(windows)]
             placed_lane: None,
+            #[cfg(windows)] placed_canvas: None,
             #[cfg(windows)]
             oled_shift: (0, 0),
             win_x: 0.0,
@@ -693,7 +695,8 @@ impl eframe::App for Shell {
         input.predicted_dt=self.interaction_interval.as_secs_f32();
         if self.native.is_none() {return;}
         let size=if self.app.settings.dock.is_side() {
-            egui::vec2(daozai::side_dock::SIDE_W,daozai::side_dock::SIDE_H)
+            let side = self.app.canvas(0.0).side;
+            egui::vec2(side.0, side.1)
         } else {
             let width = self.next_horizontal_width(ctx.pixels_per_point());
             if self.horizontal_width != width {
@@ -860,14 +863,15 @@ impl eframe::App for Shell {
             ctx.request_repaint_after(Duration::from_millis(32));
         }
         #[cfg(windows)]
-        if !self.placed || refresh || self.placed_lane!=lane || self.placed_bounds!=bounds || self.placement_scale!=ctx.pixels_per_point() || self.placement_key!=placement_key {
+        if !self.placed || refresh || self.placed_lane!=lane || self.placed_canvas!=Some(self.app.canvas(self.horizontal_width)) || self.placed_bounds!=bounds || self.placement_scale!=ctx.pixels_per_point() || self.placement_key!=placement_key {
             self.placement_scale=ctx.pixels_per_point();
             let moving_display=self.placed && (self.app.dragging_position() || self.placement_key.0!=placement_key.0);
             self.placement_key=placement_key;
             let scale=display.filter(|_|moving_display).map_or(self.placement_scale,|d|d.scale(island_scale*ctx.zoom_factor()));
-            if bounds.is_some_and(|b|self.native.as_mut().is_some_and(|w|w.place_on_display(scale,b,offset,self.app.settings.dock,shift,self.horizontal_width,lane))) {
+            if bounds.is_some_and(|b|self.native.as_mut().is_some_and(|w|w.place_on_display(scale,b,offset,self.app.settings.dock,shift,self.app.canvas(self.horizontal_width),lane))) {
                 self.placed_bounds=bounds;
                 self.placed_lane=lane;
+                self.placed_canvas=Some(self.app.canvas(self.horizontal_width));
                 if !self.placed {
                     diagnostics::startup("目标屏幕物理坐标定位完成，已请求显示");
                     self.placed=true;
@@ -1120,7 +1124,7 @@ impl eframe::App for Shell {
                 let width = self.horizontal_width;
                 #[cfg(not(windows))]
                 let width = app::WIN_W;
-                let size=if self.app.settings.dock.is_side() {egui::vec2(daozai::side_dock::SIDE_W,daozai::side_dock::SIDE_H)} else {egui::vec2(width,self.app.canvas_height())};
+                let size=if self.app.settings.dock.is_side() {let side=self.app.canvas(0.0).side;egui::vec2(side.0,side.1)} else {egui::vec2(width,self.app.canvas_height())};
                 let win = egui::Rect::from_min_size(ui.max_rect().min,size);
                 let mut draw = || self.app.frame(ui, win, &env);
                 #[cfg(all(windows, feature = "sdk-material"))]
@@ -1175,7 +1179,7 @@ impl eframe::App for Shell {
             if shift!=self.oled_shift {
                 self.oled_shift=shift;
                 let display=daozai::display_layout::selected(&self.app.displays,self.app.island_display_id());
-                if display.is_some_and(|d|self.native.as_mut().is_some_and(|w|w.place_on_display(ctx.pixels_per_point(),d.dock_bounds(self.app.settings.dock,self.app.settings.avoids_top_bar()),self.app.placement_offset(),self.app.settings.dock,shift,self.horizontal_width,None))) {
+                if display.is_some_and(|d|self.native.as_mut().is_some_and(|w|w.place_on_display(ctx.pixels_per_point(),d.dock_bounds(self.app.settings.dock,self.app.settings.avoids_top_bar()),self.app.placement_offset(),self.app.settings.dock,shift,self.app.canvas(self.horizontal_width),None))) {
                     self.placement_key.4=shift;
                 }
                 ctx.request_repaint();

@@ -3966,8 +3966,8 @@ impl App {
                                 ctx.request_repaint_of(egui::ViewportId::ROOT);
                             }
                             if self.office_on() {
-                                settings_control_row_right(ui, crate::tr!("页面高度", "Height"), |ui| {
-                                    settings_segmented(ui, &mut self.settings.office_size, &[(Size::Standard, crate::tr!("标准", "Standard")), (Size::Full, crate::tr!("加高", "Tall"))], 62.0);
+                                settings_control_row_right(ui, crate::tr!("页面大小", "Size"), |ui| {
+                                    settings_segmented(ui, &mut self.settings.office_size, &[(Size::Standard, crate::tr!("标准", "Standard")), (Size::Full, crate::tr!("加大", "Large"))], 62.0);
                                 });
                                 ui.separator();
                                 settings_hint(ui, crate::tr!("这些功能工作台里都有。打开后不再单独占一页，提醒和同步照常。", "These are already in the workbench. Turn on to hide their separate pages. Alerts and sync keep working."));

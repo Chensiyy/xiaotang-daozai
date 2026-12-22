@@ -1235,25 +1235,25 @@ impl Window {
     /// `scale` 是主窗口的实际像素比（系统 DPI × 岛体大小），画布按它同步调整物理尺寸。
     /// `lane` 是任务栏模式的画布中线（物理像素）和画布高度（逻辑点），给出时不使用 `offset` 和 `shift`。
     /// `shift` 是 OLED 像素偏移的位移（物理像素），按当前停靠画面的屏幕余量收窄后叠加。
-    pub fn place_on_display(&mut self, scale:f32, bounds:crate::display_layout::Bounds, offset:f32, dock:crate::model::Dock, shift:(i32,i32), horizontal_width:f32, lane:Option<(i32,f32)>)->bool {
+    pub fn place_on_display(&mut self, scale:f32, bounds:crate::display_layout::Bounds, offset:f32, dock:crate::model::Dock, shift:(i32,i32), canvas:crate::display_layout::Canvas, lane:Option<(i32,f32)>)->bool {
         unsafe {
-            let horizontal_width=horizontal_width.max(crate::app::WIN_W);
+            let horizontal_width=canvas.width;
             // 顶部：水平居中 + 水平偏移；左右：贴边 + 竖直偏移，画布换成竖向的大小。
             let origin=if dock.is_side() {
-                crate::display_layout::side_origin(bounds,dock,(crate::side_dock::SIDE_W,crate::side_dock::SIDE_H),crate::side_dock::SIDE_HALF_EXTENT,scale,offset)
-            } else {crate::display_layout::horizontal_origin_for_width(bounds,dock,scale,offset,horizontal_width)};
+                crate::display_layout::side_origin(bounds,dock,canvas.side,crate::side_dock::SIDE_HALF_EXTENT,scale,offset)
+            } else {crate::display_layout::canvas_origin(bounds,dock,scale,offset,&canvas)};
             let Some((x,y))=origin else{return false;};
             // OLED 像素偏移只沿不贴边的一轴让开。位置拉满或屏幕太窄时少挪、不挪，
             // 贴边的一侧也保持严丝合缝，刘海不会和屏幕边缘裂开。
             let half=if dock.is_side() {crate::side_dock::SIDE_HALF_EXTENT}
-                else {crate::display_layout::horizontal_half_extent(horizontal_width)};
+                else {canvas.half_extent};
             let (back,forth)=crate::display_layout::shift_slack(bounds,scale,half,offset,dock);
             let (dx,dy)=(shift.0.clamp(-back,forth),shift.1.clamp(-back,forth));
-            let canvas_height=lane.map_or(crate::app::WIN_H,|(_,height)|height);
+            let canvas_height=lane.map_or(canvas.height,|(_,height)|height);
             let (x,y)=if let Some((center,_))=lane {
                 (center-(horizontal_width*scale/2.0).round() as i32,bounds.bottom-(canvas_height*scale).round() as i32)
             } else if dock.is_side() {(x,y+dy)} else {(x+dx,y)};
-            let (canvas_w,canvas_h)=if dock.is_side() {(crate::side_dock::SIDE_W,crate::side_dock::SIDE_H)}
+            let (canvas_w,canvas_h)=if dock.is_side() {canvas.side}
                 else {(horizontal_width+crate::app::CANVAS_W-crate::app::WIN_W,canvas_height)};
             let (w,h)=((canvas_w*scale).round() as i32,(canvas_h*scale).round() as i32);
             let full=RECT{left:0,top:0,right:w,bottom:h};
@@ -1277,8 +1277,8 @@ impl Window {
             }
             self.crop.canvas_changed|=self.crop.full!=Some(full) && self.crop.applied.is_some();
             self.crop.full=Some(full);
-            self.crop.wide_placement=(!dock.is_side() && horizontal_width>crate::app::WIN_W)
-                .then_some((horizontal_width,scale));
+            self.crop.wide_placement=if dock.is_side() {(canvas.side.0>crate::side_dock::SIDE_W).then_some((canvas.side.0,scale))}
+                else {(horizontal_width>crate::app::WIN_W).then_some((horizontal_width,scale))};
             self.crop.drag_wake.lock().unwrap_or_else(|e|e.into_inner()).canvas=self.canvas_rect();
             true
         }
@@ -1590,6 +1590,15 @@ impl Window {
             let bounds=self.canvas_rect().map(|mut rect|{
                 if let Some((width,scale))=self.crop.wide_placement {
                     // 浏览器避让以原有面板宽度为判断区间，保持实际屏幕中心和 DPI。
+                    if settings.dock.is_side() {
+                        let (middle,half)=((rect.top+rect.bottom)/2,(crate::side_dock::SIDE_H*scale/2.0).round() as i32);
+                        (rect.top,rect.bottom)=(middle-half,middle+half);
+                    }
+                    match settings.dock {
+                        crate::model::Dock::Left=>{rect.right=rect.left+(crate::side_dock::SIDE_W*scale).round() as i32;return rect;}
+                        crate::model::Dock::Right=>{rect.left=rect.right-(crate::side_dock::SIDE_W*scale).round() as i32;return rect;}
+                        _=>{}
+                    }
                     rect.left+=((width-crate::app::WIN_W)*scale/2.0).round() as i32;
                     rect.right=rect.left+(crate::app::CANVAS_W*scale).round() as i32;
                 }

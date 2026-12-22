@@ -20,21 +20,24 @@ pub(crate) const WRAP_TITLE: &str = "准备下班了";
 pub(crate) const ENDING_TITLE: &str = "会议快结束了";
 pub(crate) const DEFAULT_HOTKEY: &str = "Ctrl+Shift+Space";
 const MAX_MISSED: usize = 50;
-/// 正文左右留给翻页箭头。
-const LEFT: f32 = 46.0;
-const RIGHT: f32 = 373.0;
-const WIDTH: f32 = RIGHT - LEFT;
-/// 收尾和消息清单的标题行。
-const HEAD_Y: f32 = 36.0;
-const TABS_Y: f32 = 34.0;
-const TABS_H: f32 = 26.0;
-const BODY_Y: f32 = 67.0;
-const BAR_H: f32 = 26.0;
-const ROW: f32 = 26.0;
-/// 原日程页面放进正文时移动的距离。
-const CALENDAR_SHIFT: Vec2 = Vec2::new(3.0, 60.0);
+/// 左侧导航栏。
+const RAIL_X: f32 = 14.0;
+const RAIL_W: f32 = 100.0;
+const RAIL_ROW: f32 = 34.0;
+/// 正文从导航栏右边开始，顶上是输入框。
+const BODY_X: f32 = RAIL_X + RAIL_W + 10.0;
+const BAR_Y: f32 = 40.0;
+const BAR_H: f32 = 30.0;
+const BODY_Y: f32 = BAR_Y + BAR_H + 9.0;
+/// 右边和底部留白，底部是页码和翻页箭头。
+const EDGE: f32 = 16.0;
+const FOOT: f32 = 31.0;
+/// 卡片内容离边框的距离，标题行和列表行的高度。
+const PAD: f32 = 14.0;
+const HEAD: f32 = 34.0;
+const ROW: f32 = 31.0;
 
-/// 工作台页面的高度。宽度和其他页面一致，切页时岛体不会左右跳。
+/// 工作台页面的大小。比其他页面宽，切页时岛体平滑变宽。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Size { #[default] Standard, Full }
 
@@ -42,7 +45,10 @@ impl Size {
     pub const ALL: [Self; 2] = [Self::Standard, Self::Full];
     pub fn key(self) -> &'static str { match self { Self::Standard => "standard", Self::Full => "full" } }
     pub fn parse(key: &str) -> Self { Self::ALL.into_iter().find(|size| size.key() == key).unwrap_or_default() }
-    pub(crate) fn height(self) -> f32 { match self { Self::Standard => 320.0, Self::Full => 358.0 } }
+    pub(crate) fn width(self) -> f32 { match self { Self::Standard => 640.0, Self::Full => 740.0 } }
+    pub(crate) fn height(self) -> f32 { match self { Self::Standard => 402.0, Self::Full => 456.0 } }
+    /// 导航栏右边、输入框下面的正文。
+    pub(crate) fn body(self) -> Rect { Rect::from_min_max(egui::pos2(BODY_X, BODY_Y), egui::pos2(self.width() - EDGE, self.height() - FOOT)) }
 }
 
 /// 盖住整页的二级内容，都带返回。
@@ -72,8 +78,9 @@ pub(crate) struct State {
     selected: usize,
     first: usize,
     scroll_max: usize,
-    /// 输入框右端，随旁边按钮的文字宽度变化。
-    pub input_right: f32,
+    /// 剪贴板分栏右侧正在预览的一条，以及鼠标停在哪一条、从什么时候开始。
+    pub clip: Option<String>,
+    clip_over: Option<(String, f64)>,
     pub manual: bool,
     /// 用户在通话中手动关掉了保护，本次通话内不再自动打开。
     dismissed: bool,
@@ -138,7 +145,7 @@ impl App {
 
     fn office_tab(&mut self, tab: Tab) {
         self.office.view = None;
-        if self.office.tab != tab { self.office.tab = tab; self.office.first = 0; }
+        if self.office.tab != tab { self.office.tab = tab; self.office.first = 0; self.office.clip = None; }
         if tab == Tab::Calendar { self.request_calendar_month(false); }
     }
 
@@ -162,6 +169,7 @@ impl App {
 
     pub(crate) fn office_open(&mut self, view: View) {
         self.office.view = Some(view);
+        self.office.first = 0;
         self.hover_lock = false;
         self.leave_since = None;
         self.show_page(OFFICE_PAGE);
@@ -202,8 +210,7 @@ impl App {
         // 结果面板占着正文时没有列表可滚。
         #[cfg(windows)]
         if plain && matches!(self.office.tab, Tab::Shelf | Tab::Clips) && !matches!(self.smart_shelf, crate::shelf_smart::SmartShelf::Idle) { return None; }
-        let body = Rect::from_min_max(egui::pos2(tabs::CARD_X, BODY_Y), egui::pos2(tabs::CARD_X + tabs::CARD_W, self.office_bar_y() - 7.0));
-        (self.office.view.is_none() && body.contains(cursor)).then_some((&mut self.office.first, self.office.scroll_max))
+        (self.office.view != Some(View::Wrap) && self.settings.office_size.body().contains(cursor)).then_some((&mut self.office.first, self.office.scroll_max))
     }
 
     // ---------- 每帧任务 ----------
@@ -336,123 +343,154 @@ impl App {
     }
 
     pub(crate) fn page_office(&mut self, c: &Card, env: &Env, cmds: &mut Vec<Cmd>) {
-        let height = self.settings.office_size.height();
-        match self.office.view {
-            Some(View::Wrap) => return self.draw_wrap(c, env, height, cmds),
-            Some(View::Recap) => return self.draw_recap(c, height),
-            None => {}
-        }
         let tabs = self.office_tabs();
         if !tabs.iter().any(|(tab, _)| *tab == self.office.tab) { self.office_tab(Tab::Today); }
         let searching = !self.office.query.trim().is_empty();
-        self.office_tab_row(c, env, &tabs, searching);
-        self.office_bar(c, self.office_bar_y());
-        if self.office.view.is_some() { return; }
-        let bottom = self.office_bar_y() - 7.0;
-        if self.office.tab == Tab::Today { self.office.first = 0; }
+        self.office_rail(c, env, &tabs, searching);
+        self.office_bar(c);
+        let body = self.settings.office_size.body();
         self.office.scroll_max = 0;
-        if searching { return self.draw_results(c, env, bottom, cmds); }
+        match self.office.view {
+            Some(View::Wrap) => return self.draw_wrap(c, env, body, cmds),
+            Some(View::Recap) => return self.draw_recap(c, body),
+            None => {}
+        }
+        if self.office.tab == Tab::Today { self.office.first = 0; }
+        if searching { return self.draw_results(c, env, body, cmds); }
         match self.office.tab {
-            Tab::Today => self.draw_today(c, env, bottom, cmds),
-            Tab::Tasks => self.draw_tasks(c, env, bottom, cmds),
-            Tab::Calendar => self.draw_events(c, env, bottom),
-            Tab::Shelf => self.draw_shelf(c, env, bottom, cmds),
-            Tab::Clips => self.draw_clips(c, bottom, cmds),
+            Tab::Today => self.draw_today(c, env, body, cmds),
+            Tab::Tasks => self.draw_tasks(c, env, body, cmds),
+            Tab::Calendar => self.draw_events(c, env, body),
+            Tab::Shelf => self.draw_shelf(c, env, body, cmds),
+            Tab::Clips => self.draw_clips(c, body, cmds),
         }
     }
 
     fn office_track(&self) -> Color32 { if self.glassy() || self.effective_skin().is_lens() { Color32::from_white_alpha(18) } else { theme::TRACK } }
 
-    fn office_bar_y(&self) -> f32 { self.settings.office_size.height() - 18.0 - BAR_H }
-
-    /// 顶部分栏：等宽排开，各带图标和颜色，选中的一格亮起。
-    fn office_tab_row(&mut self, c: &Card, env: &Env, tabs: &[(Tab, &'static str)], searching: bool) {
-        let (y, h) = (TABS_Y, TABS_H);
-        c.fill(tabs::CARD_X, y, tabs::CARD_W, h, h / 2.0, self.office_track());
-        let w = (tabs::CARD_W - 4.0) / tabs.len() as f32;
+    /// 左侧导航：上面切分栏，下面是演示保护和下班收尾。
+    fn office_rail(&mut self, c: &Card, env: &Env, tabs: &[(Tab, &'static str)], searching: bool) {
+        let row = |y: f32, id: &str, accent: Color32, on: bool| {
+            let hit = c.hit(RAIL_X, y, RAIL_W, RAIL_ROW - 2.0, ("office-rail", id)).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let (hover, _) = c.hover_t(&hit);
+            c.fill(RAIL_X, y, RAIL_W, RAIL_ROW - 2.0, 10.0, if on { paint::alpha(accent, 0.20) } else { Color32::from_white_alpha((hover * 16.0) as u8) });
+            (hit, hover, y + RAIL_ROW / 2.0 - 1.0)
+        };
         let mut chosen = None;
         for (index, &(tab, label)) in tabs.iter().enumerate() {
-            let x = tabs::CARD_X + 2.0 + index as f32 * w;
-            let on = self.office.tab == tab && !searching;
-            let hit = c.hit(x, y, w, h, ("office-tab", tab)).on_hover_cursor(egui::CursorIcon::PointingHand);
-            let (hover, _) = c.hover_t(&hit);
-            c.fill(x, y + 2.0, w, h - 4.0, h / 2.0 - 2.0, if on { paint::alpha(tab.accent(), 0.24) } else { Color32::from_white_alpha((hover * 18.0) as u8) });
-            // 今天还剩几项，跟在分栏名后面。
-            let count = match tab { Tab::Tasks => self.open_todos(&env.today).len(), Tab::Calendar => self.day_events(calendar_today(env), calendar_now(env)).len(), _ => 0 };
-            let count = if count == 0 { String::new() } else { count.min(99).to_string() };
-            let name = c.text_w(label, 11.5, W::Semibold);
-            let extra = if count.is_empty() { 0.0 } else { c.text_w(&count, 10.0, W::Semibold) + 3.0 };
-            let left = x + (w - name - extra - 16.0) / 2.0;
-            tab.icon(&c.scaled(left + 6.0, y + h / 2.0, 0.9), left + 6.0, y + h / 2.0, if on { tab.accent() } else { paint::mix(theme::GRAY, tab.accent(), hover) });
-            c.centered_text(left + 16.0, y + h / 2.0, label, 11.5, W::Semibold, if on { theme::WHITE } else { paint::mix(theme::GRAY, theme::WHITE, hover) }, H::Left);
-            c.centered_text(left + 19.0 + name, y + h / 2.0 + 0.5, &count, 10.0, W::Semibold, tab.accent(), H::Left);
+            let on = self.office.tab == tab && !searching && self.office.view.is_none();
+            let (hit, hover, mid) = row(BAR_Y + index as f32 * RAIL_ROW, label, tab.accent(), on);
+            tab.icon(&c.scaled(RAIL_X + 17.0, mid, 1.12), RAIL_X + 17.0, mid, if on { tab.accent() } else { paint::mix(theme::GRAY, tab.accent(), 0.35 + hover * 0.65) });
+            c.centered_text(RAIL_X + 32.0, mid, label, 13.0, W::Semibold, if on { theme::WHITE } else { paint::mix(Color32::from_gray(178), theme::WHITE, hover) }, H::Left);
+            // 今天还剩几项，靠右对齐，一眼扫下来就知道。
+            let count = match tab {
+                Tab::Tasks => self.open_todos(&env.today).len(), Tab::Calendar => self.day_events(calendar_today(env), calendar_now(env)).len(),
+                Tab::Shelf => self.shelf.items.len(), _ => 0,
+            };
+            if count > 0 { c.centered_text(RAIL_X + RAIL_W - 11.0, mid, &count.min(99).to_string(), 11.0, W::Semibold, if on { tab.accent() } else { theme::GRAY }, H::Right); }
             if hit.clicked() { chosen = Some(tab); }
         }
         if let Some(tab) = chosen { self.office_stop_typing(); self.office_tab(tab); }
+
+        let protecting = self.office_protecting();
+        let green = Color32::from_rgb(120, 230, 180);
+        let base = self.settings.office_size.height() - FOOT - RAIL_ROW * 2.0 + 2.0;
+        for (index, (id, label, tip)) in [
+            ("office-guard", if protecting { crate::tr!("保护中", "Guarded") } else { crate::tr!("保护", "Guard") }, crate::tr!("截图和共享屏幕里隐藏岛仔，并暂存消息", "Hide Daozai from screen sharing and hold messages")),
+            ("office-wrap", crate::tr!("收尾", "Wrap up"), crate::tr!("整理今天、顺延待办、生成日报", "Review the day and write a report")),
+        ].into_iter().enumerate() {
+            let guard = index == 0;
+            let on = if guard { protecting } else { self.office.view == Some(View::Wrap) };
+            let accent = if guard { green } else { Tab::Today.accent() };
+            let (hit, hover, mid) = row(base + index as f32 * RAIL_ROW, id, accent, on);
+            let (x, ink) = (RAIL_X + 17.0, if on { accent } else { paint::mix(theme::GRAY, theme::WHITE, hover) });
+            if guard {
+                c.path(&[(x, mid - 6.5), (x + 5.4, mid - 4.4), (x + 5.0, mid + 1.2), (x + 2.6, mid + 4.6), (x, mid + 6.4), (x - 2.6, mid + 4.6), (x - 5.0, mid + 1.2), (x - 5.4, mid - 4.4), (x, mid - 6.5)], 1.25, ink);
+                if on { paint::check(c, x, mid, 5.0, 1.0, 1.3, ink); }
+            } else {
+                // 月牙：外圈的长弧接内圈的短弧。
+                let turn = -0.602_f32;
+                c.arc(x, mid, 6.0, turn + 0.977, turn - 0.977 + std::f32::consts::TAU, 1.3, ink);
+                c.arc(x + 3.2, mid - 2.2, 5.0, turn + std::f32::consts::PI - 1.466, turn + std::f32::consts::PI + 1.466, 1.3, ink);
+            }
+            c.centered_text(RAIL_X + 32.0, mid, label, 13.0, W::Regular, if on { theme::WHITE } else { paint::mix(Color32::from_gray(178), theme::WHITE, hover) }, H::Left);
+            if hit.on_hover_text(tip).clicked() {
+                self.office_stop_typing();
+                if guard { self.office_toggle_protection(); } else { self.office.view = if on { None } else { Some(View::Wrap) }; }
+            }
+        }
     }
 
-    /// 底部操作条：输入框，加上收尾和保护两个动作。
-    fn office_bar(&mut self, c: &Card, y: f32) {
-        let mid = y + BAR_H / 2.0;
-        let protecting = self.office_protecting();
-        let mut right = tabs::CARD_X + tabs::CARD_W;
-        for (label, tip, id) in [
-            (crate::tr!("收尾", "Wrap up"), crate::tr!("整理今天、顺延待办、生成日报", "Review the day and write a report"), "office-wrap"),
-            (if protecting { crate::tr!("保护中", "Guarded") } else { crate::tr!("保护", "Guard") }, crate::tr!("截图和共享屏幕里隐藏岛仔，并暂存消息", "Hide Daozai from screen sharing and hold messages"), "office-guard"),
-        ] {
-            let w = c.text_w(label, 11.0, W::Semibold) + 20.0;
-            right -= w;
-            if self.chip(c, right, y + 1.0, w, label, id, id == "office-guard" && protecting).on_hover_text(tip).clicked() {
-                self.office_stop_typing();
-                if id == "office-wrap" { self.office.view = Some(View::Wrap); return; }
-                self.office_toggle_protection();
-            }
-            right -= 6.0;
-        }
-        let (x, w) = (tabs::CARD_X, right - tabs::CARD_X);
-        self.office.input_right = right;
-        c.fill(x, y, w, BAR_H, BAR_H / 2.0, self.office_track());
+    /// 输入框：平时是一条提示，点开或按快捷键后直接输入，结果就在它下面。
+    fn office_bar(&mut self, c: &Card) {
+        let body = self.settings.office_size.body();
+        let (x, y, w, mid) = (body.left(), BAR_Y, body.width(), BAR_Y + BAR_H / 2.0);
+        c.fill(x, y, w, BAR_H, 10.0, self.office_track());
         if self.office.typing {
-            c.stroke(x, y, w, BAR_H, BAR_H / 2.0, 1.0, paint::alpha(theme::BLUE, 0.65));
+            c.stroke(x, y, w, BAR_H, 10.0, 1.2, paint::alpha(theme::BLUE, 0.75));
             // 清空并回到原来的分栏。
-            let close = c.hit(right - 27.0, y, 27.0, BAR_H, "office-clear").on_hover_text(crate::tr!("清空并返回（Esc）", "Clear and go back (Esc)")).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let close = c.hit(body.right() - 30.0, y, 30.0, BAR_H, "office-clear").on_hover_text(crate::tr!("清空并返回（Esc）", "Clear and go back (Esc)")).on_hover_cursor(egui::CursorIcon::PointingHand);
             let (hover, _) = c.hover_t(&close);
-            c.circle(right - 14.0, mid, 7.5, Color32::from_white_alpha(26 + (hover * 30.0) as u8));
-            paint::close(c, right - 14.0, mid, 2.5, theme::WHITE);
+            c.circle(body.right() - 16.0, mid, 8.0, Color32::from_white_alpha(26 + (hover * 30.0) as u8));
+            paint::close(c, body.right() - 16.0, mid, 2.7, theme::WHITE);
             if close.clicked() { self.office_stop_typing(); }
         } else {
             let field = c.hit(x, y, w, BAR_H, "office-add").on_hover_cursor(egui::CursorIcon::Text);
             let (hover, _) = c.hover_t(&field);
-            c.fill(x, y, w, BAR_H, BAR_H / 2.0, Color32::from_white_alpha((hover * 16.0) as u8));
-            paint::plus(c, x + 14.0, mid, 5.0, theme::LINK_SOFT, Color32::BLACK);
-            self.text(c, x + 26.0, mid, &c.fit(crate::tr!("记一条待办，或搜索全部内容", "Add a task, or search everything"), 11.5, W::Regular, w - 38.0), 11.5, theme::GRAY, H::Left);
+            c.fill(x, y, w, BAR_H, 10.0, Color32::from_white_alpha((hover * 14.0) as u8));
+            // 快捷键写在右边，像键帽一样。
+            let mut right = body.right() - 8.0;
+            if !self.settings.office_hotkey.is_empty() && !self.office.hotkey_error {
+                for name in self.settings.office_hotkey.split('+').rev() {
+                    let name = if name == "Space" { crate::tr!("空格", "Space") } else { name };
+                    let key = c.text_w(name, 10.0, W::Semibold) + 10.0;
+                    right -= key;
+                    c.fill(right, mid - 8.5, key, 17.0, 5.0, Color32::from_white_alpha(18));
+                    c.centered_text(right + key / 2.0, mid, name, 10.0, W::Semibold, Color32::from_gray(178), H::Center);
+                    right -= 4.0;
+                }
+            }
+            self.text(c, x + 32.0, mid, &c.fit(crate::tr!("记一条待办，或搜索全部内容", "Add a task, or search everything"), 13.0, W::Regular, right - x - 44.0), 13.0, theme::GRAY, H::Left);
             if field.clicked() { self.office_start_typing(); }
         }
+        paint::plus(c, x + 16.0, mid, 6.0, theme::LINK_SOFT, Color32::BLACK);
     }
 
-    fn row_hover(&self, c: &Card, y: f32, h: f32, id: impl std::hash::Hash, base: u8) -> egui::Response {
-        let hit = c.hit(LEFT - 4.0, y, WIDTH + 8.0, h, id);
+    /// 编辑表单的底板。
+    pub(crate) fn office_sheet(&self, c: &Card) {
+        let h = self.form_height();
+        // 待办表单的标题比日程表单靠左。
+        let (x, w) = if self.calendar.draft.is_some() { (27.0, 360.0) } else { (0.0, 383.0) };
+        c.fill(x - 2.0, -7.0, w + 4.0, h + 16.0, 18.0, Color32::from_black_alpha(90));
+        c.fill(x, -5.0, w, h + 10.0, 16.0, Color32::from_rgb(20, 20, 23));
+        c.stroke(x, -5.0, w, h + 10.0, 16.0, 1.0, Color32::from_white_alpha(30));
+    }
+
+    /// 列表里的一行，悬停时整行变亮。
+    fn row_hover(&self, c: &Card, area: Rect, id: impl std::hash::Hash, base: u8) -> egui::Response {
+        let (x, y, w, h) = (area.left() - 8.0, area.top(), area.width() + 16.0, area.height());
+        let hit = c.hit(x, y, w, h, id);
         let (hover, _) = c.hover_t(&hit);
-        c.fill(LEFT - 4.0, y + 1.0, WIDTH + 8.0, h - 2.0, 7.0, Color32::from_white_alpha(base + (hover * 16.0) as u8));
+        c.fill(x, y + 1.0, w, h - 2.0, 9.0, Color32::from_white_alpha(base + (hover * 16.0) as u8));
         hit
     }
 
     /// 右侧细滚动条，只在内容放不下时出现。
-    fn office_scrollbar(&mut self, c: &Card, bottom: f32, total: usize, visible: usize) {
+    fn office_scrollbar(&mut self, c: &Card, list: Rect, total: usize, visible: usize) {
         self.office.scroll_max = total.saturating_sub(visible);
         self.office.first = self.office.first.min(self.office.scroll_max);
         if self.office.scroll_max == 0 { return; }
-        let track = bottom - tabs::LIST_Y - 8.0;
-        let thumb = (track * visible as f32 / total as f32).max(14.0);
-        let y = tabs::LIST_Y + 2.0 + (track - thumb) * self.office.first as f32 / self.office.scroll_max as f32;
-        c.fill(RIGHT + 5.5, tabs::LIST_Y + 2.0, 2.5, track, 1.25, Color32::from_white_alpha(14));
-        c.fill(RIGHT + 5.5, y, 2.5, thumb, 1.25, Color32::from_white_alpha(70));
+        let track = list.height() - 6.0;
+        let thumb = (track * visible as f32 / total as f32).max(18.0);
+        let y = list.top() + 2.0 + (track - thumb) * self.office.first as f32 / self.office.scroll_max as f32;
+        c.fill(list.right() + 9.0, list.top() + 2.0, 2.5, track, 1.25, Color32::from_white_alpha(14));
+        c.fill(list.right() + 9.0, y, 2.5, thumb, 1.25, Color32::from_white_alpha(70));
     }
 
-    fn office_empty(&self, c: &Card, bottom: f32, title: &str, hint: &str) {
-        let mid = (tabs::LIST_Y + bottom) / 2.0 - 4.0;
-        c.centered_text((LEFT + RIGHT) / 2.0, mid - 9.0, title, 12.5, W::Semibold, theme::WHITE, H::Center);
-        self.text(c, (LEFT + RIGHT) / 2.0, mid + 10.0, &c.fit(hint, 11.0, W::Regular, WIDTH), 11.0, theme::GRAY, H::Center);
+    fn office_empty(&self, c: &Card, area: Rect, title: &str, hint: &str) {
+        let at = area.center();
+        c.centered_text(at.x, at.y - 11.0, title, 14.0, W::Semibold, theme::WHITE, H::Center);
+        self.text(c, at.x, at.y + 11.0, &c.fit(hint, 12.0, W::Regular, area.width() - 20.0), 12.0, theme::GRAY, H::Center);
     }
 
     fn day_events(&self, day: NaiveDate, now: i64) -> Vec<EventRow> {
@@ -506,24 +544,25 @@ impl App {
         found
     }
 
-    fn draw_results(&mut self, c: &Card, env: &Env, bottom: f32, cmds: &mut Vec<Cmd>) {
-        self.office_card(c, tabs::CARD_X, BODY_Y, tabs::CARD_W, bottom - BODY_Y);
-        self.text(c, LEFT, BODY_Y + 14.0, crate::tr!("回车确认，上下键选择", "Enter to confirm, arrows to choose"), 10.5, theme::DIM, H::Left);
-        let results = self.office_results(env, ((bottom - tabs::LIST_Y - 3.0) / ROW) as usize);
+    fn draw_results(&mut self, c: &Card, env: &Env, body: Rect, cmds: &mut Vec<Cmd>) {
+        self.office_card(c, body);
+        let list = tabs::list_area(body);
+        self.text(c, list.left(), body.top() + HEAD / 2.0 + 1.0, crate::tr!("回车确认，上下键选择", "Enter to confirm, arrows to choose"), 11.5, theme::GRAY, H::Left);
+        let results = self.office_results(env, (list.height() / ROW) as usize);
         self.office.selected = self.office.selected.min(results.len().saturating_sub(1));
         let mut run = (self.office.typing && c.live && c.ui.input(|input| input.key_pressed(egui::Key::Enter)) && !c.ui.ctx().viewport(|viewport| viewport.ime_owns_keys)).then_some(self.office.selected);
-        if results.is_empty() { self.office_empty(c, bottom, crate::tr!("没有找到", "Nothing found"), crate::tr!("换个关键词试试，按 Esc 返回", "Try another keyword, or press Esc to go back")); }
+        if results.is_empty() { self.office_empty(c, list, crate::tr!("没有找到", "Nothing found"), crate::tr!("换个关键词试试，按 Esc 返回", "Try another keyword, or press Esc to go back")); }
         for (index, row) in results.iter().enumerate() {
-            let y = tabs::LIST_Y + index as f32 * ROW;
-            let mid = y + ROW / 2.0;
+            let area = tabs::list_row(list, index);
+            let mid = area.center().y;
             let new = matches!(row.action, Action::New);
-            let hit = self.row_hover(c, y, ROW, ("office-result", index), if index == self.office.selected { 28 } else { 0 }).on_hover_cursor(egui::CursorIcon::PointingHand);
-            c.centered_text(LEFT + 2.0, mid, row.kind, 10.5, W::Semibold, if new { theme::LINK_SOFT } else { theme::GRAY }, H::Left);
-            let note = c.fit(&row.note, 10.5, W::Regular, 120.0);
+            let hit = self.row_hover(c, area, ("office-result", index), if index == self.office.selected { 28 } else { 0 }).on_hover_cursor(egui::CursorIcon::PointingHand);
+            c.centered_text(list.left(), mid, row.kind, 11.5, W::Semibold, if new { theme::LINK_SOFT } else { theme::GRAY }, H::Left);
+            let note = c.fit(&row.note, 11.5, W::Regular, 150.0);
             let note = if new { crate::tr!("{note} · 回车添加", "{note} · Enter"; note = note) } else { note.to_string() };
-            self.text(c, RIGHT - 2.0, mid, &note, 10.5, if new { theme::LINK_SOFT } else { theme::GRAY }, H::Right);
-            let x = LEFT + 50.0;
-            self.text(c, x, mid, &c.fit(&row.text, 12.0, W::Regular, RIGHT - 10.0 - c.text_w(&note, 10.5, W::Regular) - x), 12.0, theme::WHITE, H::Left);
+            self.text(c, list.right(), mid, &note, 11.5, if new { theme::LINK_SOFT } else { theme::GRAY }, H::Right);
+            let x = list.left() + 58.0;
+            self.text(c, x, mid, &c.fit(&row.text, 13.0, W::Regular, list.right() - 10.0 - c.text_w(&note, 11.5, W::Regular) - x), 13.0, theme::WHITE, H::Left);
             if hit.clicked() { run = Some(index); }
         }
         let Some(row) = run.and_then(|index| results.into_iter().nth(index)) else { return; };
@@ -558,11 +597,11 @@ impl App {
             if up { self.office.selected = self.office.selected.saturating_sub(1); }
             if down { self.office.selected += 1; }
         }
-        let rect = Rect::from_min_size(origin + Vec2::new(tabs::CARD_X + 14.0, self.office_bar_y()), Vec2::new(self.office.input_right - tabs::CARD_X - 44.0, BAR_H));
+        let rect = Rect::from_min_size(origin + Vec2::new(BODY_X + 32.0, BAR_Y), Vec2::new(self.settings.office_size.body().width() - 68.0, BAR_H));
         let before = self.office.query.clone();
         let edit = egui::TextEdit::singleline(&mut self.office.query).id(egui::Id::new("office-quick-input")).frame(false).margin(egui::Margin::ZERO)
-            .vertical_align(egui::Align::Center).text_color(theme::WHITE).font(theme::font(12.5, W::Regular)).desired_width(rect.width())
-            .hint_text(egui::RichText::new(crate::tr!("明天下午三点 交周报，或输入关键词搜索", "Submit report tomorrow 3pm, or search")).color(theme::DIM).font(theme::font(12.5, W::Regular)));
+            .vertical_align(egui::Align::Center).text_color(theme::WHITE).font(theme::font(13.5, W::Regular)).desired_width(rect.width())
+            .hint_text(egui::RichText::new(crate::tr!("明天下午三点 交周报，或输入关键词搜索", "Submit report tomorrow 3pm, or search")).color(theme::DIM).font(theme::font(13.5, W::Regular)));
         let response = ui.put(rect, edit);
         if self.office.query != before { self.office.selected = 0; }
         if !self.office.focused {
@@ -599,68 +638,78 @@ impl App {
     }
 
     /// 二级内容的第一行：返回和标题。
-    fn office_heading(&mut self, c: &Card, title: &str) {
+    fn office_heading(&mut self, c: &Card, body: Rect, title: &str) {
         let back = crate::tr!("‹ 返回", "‹ Back");
         let w = c.text_w(back, 11.0, W::Semibold) + 20.0;
-        if self.chip(c, LEFT, HEAD_Y, w, back, "office-back", false).clicked() { self.office.view = None; }
-        c.centered_text(LEFT + w + 10.0, HEAD_Y + 12.0, title, 13.0, W::Semibold, theme::WHITE, H::Left);
+        if self.chip(c, body.left() + PAD, body.top() + 10.0, w, back, "office-back", false).clicked() { self.office.view = None; }
+        c.centered_text(body.left() + PAD + w + 12.0, body.top() + 22.0, title, 15.0, W::Semibold, theme::WHITE, H::Left);
     }
 
-    fn draw_wrap(&mut self, c: &Card, env: &Env, height: f32, cmds: &mut Vec<Cmd>) {
-        self.office_heading(c, crate::tr!("下班收尾", "Wrap up"));
+    fn draw_wrap(&mut self, c: &Card, env: &Env, body: Rect, cmds: &mut Vec<Cmd>) {
+        self.office_card(c, body);
+        self.office_heading(c, body, crate::tr!("下班收尾", "Wrap up"));
         let (done, held, open, next) = self.office_day(env);
-        let half = (WIDTH - 10.0) / 2.0;
-        for (index, (value, label)) in [(done.len(), crate::tr!("项待办完成", "tasks done")), (held.len(), crate::tr!("场会议结束", "meetings held"))].into_iter().enumerate() {
-            let x = LEFT + index as f32 * (half + 10.0);
-            c.fill(x, 68.0, half, 36.0, 9.0, theme::CARD);
-            c.centered_text(x + 12.0, 86.0, &value.to_string(), 20.0, W::Semibold, theme::WHITE, H::Left);
-            self.text(c, x + 20.0 + c.text_w(&value.to_string(), 20.0, W::Semibold), 87.0, label, 11.5, theme::GRAY, H::Left);
+        let (left, right, width) = (body.left() + PAD, body.right() - PAD, body.width() - PAD * 2.0);
+        // 三个数字横排，今天做了多少一眼看完。
+        let tile = (width - 16.0) / 3.0;
+        for (index, (value, label, accent)) in [(done.len(), crate::tr!("项待办完成", "tasks done"), Tab::Tasks.accent()), (held.len(), crate::tr!("场会议结束", "meetings held"), Tab::Calendar.accent()),
+            (open.len(), crate::tr!("项还没做完", "still open"), Tab::Shelf.accent())].into_iter().enumerate() {
+            let (x, y) = (left + index as f32 * (tile + 8.0), body.top() + 44.0);
+            c.fill(x, y, tile, 58.0, 12.0, paint::alpha(accent, 0.12));
+            c.centered_text(x + 14.0, y + 22.0, &value.to_string(), 24.0, W::Semibold, accent, H::Left);
+            self.text(c, x + 14.0, y + 44.0, label, 11.5, Color32::from_gray(200), H::Left);
         }
-        c.centered_text(LEFT, 118.0, if open.is_empty() { crate::tr!("今天的待办都做完了", "Everything for today is done") } else { crate::tr!("还没做完", "Still open") }, 11.0, W::Semibold, theme::GRAY, H::Left);
-        let rows = ((height - 72.0 - 128.0) / 20.0) as usize;
+        let top = body.top() + 114.0;
+        c.centered_text(left, top + 8.0, if open.is_empty() { crate::tr!("今天的待办都做完了", "Everything for today is done") } else { crate::tr!("还没做完", "Still open") }, 12.0, W::Semibold, theme::GRAY, H::Left);
+        let foot = body.bottom() - 62.0;
+        let rows = ((foot - top - 20.0) / 24.0) as usize;
         let shown = if open.len() > rows { rows - 1 } else { rows };
         for (index, text) in open.iter().take(shown).enumerate() {
-            let y = 137.0 + index as f32 * 20.0;
-            c.ring_centered(LEFT + 6.0, y, 4.5, 1.2, Color32::from_gray(120));
-            self.text(c, LEFT + 19.0, y, &c.fit(text, 12.0, W::Regular, WIDTH - 19.0), 12.0, theme::WHITE, H::Left);
+            let y = top + 32.0 + index as f32 * 24.0;
+            c.ring_centered(left + 7.0, y, 5.5, 1.3, Color32::from_gray(120));
+            self.text(c, left + 22.0, y, &c.fit(text, 13.0, W::Regular, width - 22.0), 13.0, theme::WHITE, H::Left);
         }
-        if open.len() > shown { self.text(c, LEFT + 19.0, 137.0 + shown as f32 * 20.0, &crate::tr!("另有 {n} 项", "{n} more"; n = open.len() - shown), 11.0, theme::GRAY, H::Left); }
+        if open.len() > shown { self.text(c, left + 22.0, top + 32.0 + shown as f32 * 24.0, &crate::tr!("另有 {n} 项", "{n} more"; n = open.len() - shown), 12.0, theme::GRAY, H::Left); }
+        c.seg((left, foot), (right, foot), 0.8, Color32::from_white_alpha(20));
         let tomorrow = next.map_or_else(|| crate::tr!("明天还没有安排", "Nothing scheduled tomorrow").to_owned(), |event| crate::tr!("明天第一场 {time} {title}", "First tomorrow: {time} {title}"; time = clock_text(event.start), title = event.title));
-        self.text(c, LEFT, height - 60.0, &c.fit(&tomorrow, 11.5, W::Regular, WIDTH), 11.5, theme::GRAY, H::Left);
-        let y = height - 46.0;
+        self.text(c, left, foot + 13.0, &c.fit(&tomorrow, 12.0, W::Regular, width), 12.0, theme::GRAY, H::Left);
         let movable = { let mut copy = self.todos.items.clone(); postpone(&mut copy, calendar_today(env)) };
-        let mut x = LEFT;
+        let mut x = left;
         for (label, id) in [(crate::tr!("复制日报", "Copy report"), "office-report"), (crate::tr!("到期的顺延到明天", "Move due tasks to tomorrow"), "office-postpone")] {
             if id == "office-postpone" && movable == 0 { continue; }
-            let w = c.text_w(label, 11.0, W::Semibold) + 24.0;
-            if self.chip(c, x, y, w, label, id, id == "office-report").clicked() {
+            let w = c.text_w(label, 11.0, W::Semibold) + 28.0;
+            if self.chip(c, x, foot + 27.0, w, label, id, id == "office-report").clicked() {
                 if id == "office-report" { cmds.push(Cmd::Copy(self.office_report(env))); self.say(crate::tr!("日报已复制", "Report copied")); }
-                else {
-                    let moved = postpone(&mut self.todos.items, calendar_today(env));
-                    self.todos.save();
-                    self.say(crate::tr!("已把 {moved} 项挪到明天", "Moved {moved} to tomorrow"; moved = moved));
-                }
+                else { self.office_postpone(env); }
             }
             x += w + 8.0;
         }
     }
 
-    fn draw_recap(&mut self, c: &Card, height: f32) {
-        self.office_heading(c, crate::tr!("演示期间的消息", "While you presented"));
+    fn office_postpone(&mut self, env: &Env) {
+        let moved = postpone(&mut self.todos.items, calendar_today(env));
+        self.todos.save();
+        self.say(crate::tr!("已把 {moved} 项挪到明天", "Moved {moved} to tomorrow"; moved = moved));
+    }
+
+    fn draw_recap(&mut self, c: &Card, body: Rect) {
+        self.office_card(c, body);
+        self.office_heading(c, body, crate::tr!("演示期间的消息", "While you presented"));
         let label = crate::tr!("都看过了", "Got it");
-        let w = c.text_w(label, 11.0, W::Semibold) + 24.0;
-        if self.chip(c, RIGHT - w, HEAD_Y, w, label, "office-seen", false).clicked() { self.office.missed.clear(); self.office.view = None; return; }
-        let rows = ((height - 18.0 - 68.0) / 30.0) as usize;
-        let shown = if self.office.missed.len() > rows { rows - 1 } else { rows };
-        for (index, missed) in self.office.missed.iter().take(shown).enumerate() {
-            let mid = 68.0 + index as f32 * 30.0 + 13.0;
-            c.fill(LEFT, mid - 13.0, WIDTH, 26.0, 8.0, theme::CARD);
-            let title = c.fit(&missed.title, 11.5, W::Semibold, 110.0);
-            c.centered_text(LEFT + 10.0, mid, &title, 11.5, W::Semibold, theme::WHITE, H::Left);
-            self.text(c, RIGHT - 10.0, mid, &missed.at, 10.5, theme::GRAY, H::Right);
-            let x = LEFT + 20.0 + c.text_w(&title, 11.5, W::Semibold);
-            self.text(c, x, mid, &c.fit(&missed.body, 11.5, W::Regular, RIGHT - 48.0 - x), 11.5, theme::GRAY, H::Left);
+        let w = c.text_w(label, 11.0, W::Semibold) + 28.0;
+        if self.chip(c, body.right() - PAD - w, body.top() + 10.0, w, label, "office-seen", false).clicked() { self.office.missed.clear(); self.office.view = None; return; }
+        let list = Rect::from_min_max(egui::pos2(body.left() + PAD, body.top() + 46.0), egui::pos2(body.right() - PAD, body.bottom() - 6.0));
+        let visible = (list.height() / ROW) as usize;
+        self.office_scrollbar(c, list, self.office.missed.len(), visible);
+        for (index, missed) in self.office.missed.iter().skip(self.office.first).take(visible).enumerate() {
+            let area = tabs::list_row(list, index);
+            let mid = area.center().y;
+            self.row_hover(c, area, ("office-held", index), 0).on_hover_text(format!("{}\n{}", missed.title, missed.body));
+            let title = c.fit(&missed.title, 13.0, W::Semibold, 130.0);
+            c.centered_text(list.left(), mid, &title, 13.0, W::Semibold, theme::WHITE, H::Left);
+            self.text(c, list.right(), mid, &missed.at, 11.5, theme::GRAY, H::Right);
+            let x = list.left() + 12.0 + c.text_w(&title, 13.0, W::Semibold);
+            self.text(c, x, mid, &c.fit(&missed.body, 13.0, W::Regular, list.right() - 46.0 - x), 13.0, theme::GRAY, H::Left);
         }
-        if self.office.missed.len() > shown { self.text(c, LEFT + 10.0, 68.0 + shown as f32 * 30.0 + 11.0, &crate::tr!("另有 {n} 条", "{n} more"; n = self.office.missed.len() - shown), 11.0, theme::GRAY, H::Left); }
     }
 }
