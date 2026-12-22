@@ -1,7 +1,7 @@
 use super::*;
-use crate::app::{Cmd, PW, TODO_PAGE};
+use crate::app::{Cmd, CALENDAR_PAGE, MUSIC_PAGE, OFFICE_PAGE, PW, SHELF_PAGE, TODO_PAGE};
 use crate::model::{Dock, IslandShape, Skin, TodoItem};
-use crate::office::{Size, View};
+use crate::office::{Size, Tab, View};
 
 const TODAY: &str = "2026-10-28";
 
@@ -16,7 +16,7 @@ fn todo(text: &str, due: Option<&str>) -> TodoItem { TodoItem { text: text.into(
 fn office() -> H {
     let mut h = H::new();
     h.app.settings.pet = false;
-    h.app.settings.office_mode = true;
+    h.app.settings.visible_pages[OFFICE_PAGE] = true;
     h.app.settings.office_auto_protect = false;
     h.app.settings.office_wrap = false;
     h.app.todos.items = vec![todo("交三季度预算表", Some("2026-10-28 11:30")), todo("回复陈珂的合同修改", Some("2026-10-27 17:00")), todo("预订周五会议室", None), todo("整理用户访谈记录", Some("2026-10-28 16:00")), todo("更新产品路线图", None), todo("报销差旅", None)];
@@ -33,7 +33,7 @@ fn office() -> H {
     h
 }
 fn settle(h: &mut H) { for _ in 0..90 { h.frame(vec![]); } }
-fn open(h: &mut H) { h.app.office_open_default(); h.app.expand_page(); h.app.hold_open = true; settle(h); assert_eq!(h.app.office_view(), Some(View::Work)); }
+fn open(h: &mut H) { h.app.show_page(OFFICE_PAGE); h.app.hold_open = true; settle(h); assert!(h.app.open && h.app.page == OFFICE_PAGE); }
 fn shown(h: &H, text: &str) -> bool { h.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains(text))) }
 fn key(key: egui::Key) -> egui::Event { egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() } }
 
@@ -43,7 +43,7 @@ fn shot(h: &mut H, name: &str, clock: &str) {
     let dest = std::path::PathBuf::from(dest);
     std::fs::create_dir_all(&dest).unwrap();
     let side = h.app.settings.dock.is_side();
-    let (w, height) = if side { (crate::side_dock::SIDE_W, crate::side_dock::SIDE_H) } else { (crate::app::CANVAS_W, WIN_H) };
+    let (w, height) = if side { (crate::side_dock::SIDE_W, crate::side_dock::SIDE_H) } else { (crate::app::CANVAS_W, h.app.canvas_height()) };
     let win = Rect::from_min_size(Pos2::ZERO, Vec2::new(if side { w } else { WIN_W }, height));
     let mut raster = feature_raster_sized(w, height);
     for frame in 0..55 {
@@ -61,27 +61,33 @@ fn shot(h: &mut H, name: &str, clock: &str) {
     let mut rgba = Vec::new();
     raster.to_rgba8(&mut rgba);
     let image = image::RgbaImage::from_raw((w * 2.0) as u32, (height * 2.0) as u32, rgba).unwrap();
-    let (x, y, cw, ch) = if side { (0, (height as u32).saturating_sub(400), (w * 2.0) as u32, 800) } else { (0, 0, 1280, 720) };
+    let (x, y, cw, ch) = if side { (0, (height as u32).saturating_sub(400), (w * 2.0) as u32, 800) } else { (0, if h.app.settings.dock == Dock::Bottom { (height * 2.0) as u32 - 720 } else { 0 }, 1280, 720) };
     image::imageops::crop_imm(&image, x, y, cw, ch).to_image().save(dest.join(format!("{name}.png"))).unwrap();
 }
 
 #[test]
-fn office_mode_off_keeps_the_regular_pages() {
+fn workbench_is_an_ordinary_page_that_stays_off_until_enabled() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    assert!(!crate::model::Settings::default().visible_pages[OFFICE_PAGE], "默认保持关闭");
     let mut h = office();
-    h.app.settings.office_mode = false;
-    h.office_hotkey_pressed = true;
-    h.app.office_open_default();
-    h.app.expand_page();
+    // 开着工作台也能照常翻到原来的页面，再翻回来。
+    h.app.show_page(MUSIC_PAGE);
     h.app.hold_open = true;
     settle(&mut h);
-    assert_eq!((h.app.office_view(), h.app.panel_w(), h.app.w.target), (None, PW, PW));
-    assert!(!h.app.is_editing() && !h.app.office_protecting());
-    assert!(!crate::model::Settings::default().office_mode, "默认保持关闭");
+    assert_eq!(h.app.page, MUSIC_PAGE);
+    let area = h.app.last_island.center();
+    h.cursor = Some(area);
+    h.wheel(40.0);
+    settle(&mut h);
+    assert_eq!(h.app.page, OFFICE_PAGE, "排在第一页，向前翻一页就到");
+    h.app.set_page_visible(OFFICE_PAGE, false);
+    h.office_hotkey_pressed = true;
+    settle(&mut h);
+    assert!(h.app.page != OFFICE_PAGE && !h.app.is_editing() && !h.app.office_protecting());
 }
 
 #[test]
-fn workbench_sizes_fit_every_dock() {
+fn workbench_keeps_one_size_in_every_dock() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     for dock in Dock::ALL {
         for size in Size::ALL {
@@ -89,48 +95,124 @@ fn workbench_sizes_fit_every_dock() {
             h.app.settings.dock = dock;
             h.app.settings.office_size = size;
             open(&mut h);
-            let panel = h.app.office_size().unwrap();
-            assert!((h.app.w.pos - panel.x).abs() < 1.0 && (h.app.h.pos - panel.y).abs() < 1.0, "{dock:?} {size:?}：{} × {}", h.app.w.pos, h.app.h.pos);
-            let limit = if dock.is_side() { crate::side_dock::SIDE_W } else { WIN_W };
-            assert!(panel.x + crate::app::FLARE * 2.0 < limit && panel.y < WIN_H - 20.0);
-            for text in ["产品方案评审", if size == Size::Full && !dock.is_side() { "加入腾讯会议" } else { "加入" }, "交三季度预算", "页面"] { assert!(shown(&h, text), "{dock:?} {size:?} 缺少 {text}"); }
+            let expected = Vec2::new(PW, h.app.expanded_height());
+            let actual = |h: &H| Vec2::new(h.app.w.pos, h.app.h.pos);
+            assert!((actual(&h) - expected).length() < 1.0, "{dock:?} {size:?}：{:?}", actual(&h));
+            for text in ["产品方案评审", "加入腾讯会议", "交三季度预算表", "剪贴板"] { assert!(shown(&h, text), "{dock:?} {size:?} 缺少 {text}"); }
             assert!(!shown(&h, "早间站会"), "已经结束的不占位置");
-            if dock == Dock::Top { shot(&mut h, &format!("work-{}", size.key()), "09:41"); }
-            else if size == Size::Full { shot(&mut h, &format!("work-{dock:?}"), "09:41"); }
-            // 收起后不再占用办公尺寸。
-            h.app.hold_open = false;
-            h.app.hover_lock = true;
-            h.cursor = Some(Pos2::new(5.0, WIN_H - 5.0));
-            for _ in 0..240 { h.frame(vec![]); }
-            assert_eq!((h.app.open, h.app.office_view()), (false, None), "{dock:?} {size:?}");
+            shot(&mut h, &format!("work-{dock:?}-{}", size.key()), "09:41");
+            // 切分栏、开始输入、打开收尾，岛体大小都不变。
+            for step in 0..4 {
+                match step {
+                    0 => h.app.office.tab = Tab::Calendar,
+                    1 => h.app.office_quick(),
+                    2 => { h.app.cancel_edit(); h.app.office_open(View::Wrap); }
+                    _ => h.app.office.view = Some(View::Recap),
+                }
+                for _ in 0..30 { h.frame(vec![]); assert!((actual(&h) - expected).length() < 1.0, "{dock:?} {size:?} 第 {step} 步"); }
+            }
         }
     }
 }
 
 #[test]
-fn workbench_controls_do_what_they_say() {
+fn workbench_tabs_work_in_place() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut h = office();
+    h.app.settings.clipboard_history = true;
+    h.app.shelf.items = ["季度预算.xlsx", "访谈记录.docx", "首页改版.png"].map(|name| std::path::PathBuf::from("C:/示例").join(name)).to_vec();
+    for text in ["会议室 3F-08，投影转接头在前台", "https://example.com/roadmap", "验收标准：三个工作日内回复"] { h.app.clipboard.lock().push(text.into(), "09:20".into()); }
     open(&mut h);
-    h.click_text("加入");
+    h.click_text("加入腾讯会议");
     assert!(h.cmds.iter().chain(&h.app.pending).any(|cmd| matches!(cmd, Cmd::OpenUrl(url) if url.contains("meeting.tencent.com"))));
-    assert_eq!(h.app.office_view(), Some(View::Work), "点加入不离开工作台");
-    let before = h.app.todos.items.iter().filter(|item| item.done_on.is_some()).count();
+    assert_eq!(h.app.page, OFFICE_PAGE, "点加入不离开工作台");
+
+    h.click_text("待办");
+    settle(&mut h);
+    assert_eq!(h.app.office.tab, Tab::Tasks);
+    shot(&mut h, "tab-tasks", "09:41");
     h.click_text("回复陈珂的合同修改");
-    assert_eq!(h.app.todos.items.iter().filter(|item| item.done_on.is_some()).count(), before + 1);
-    h.click_text("大");
+    h.frame(vec![]);
+    assert!(h.app.task_dialog.is_some() && h.app.page == OFFICE_PAGE, "就地修改，不跳走");
+    shot(&mut h, "edit-task", "09:41");
+    h.app.cancel_edit();
     settle(&mut h);
-    assert_eq!(h.app.settings.office_size, Size::Full);
-    assert!((h.app.w.pos - 560.0).abs() < 1.0);
-    let page = h.app.page;
+    let row = h.shapes.iter().find_map(|s| match &s.shape { egui::Shape::Text(t) if t.galley.text() == "回复陈珂的合同修改" => Some(t.pos), _ => None }).unwrap();
+    h.click(Pos2::new(row.x - 14.0, row.y + 7.0));
+    assert!(h.app.todos.items.iter().any(|item| item.text == "回复陈珂的合同修改" && item.done_on.is_some()), "点圆圈标为完成");
+
+    h.click_text("日程");
+    settle(&mut h);
+    assert!(shown(&h, "明天 10:00") && shown(&h, "和设计确认图标"));
+    shot(&mut h, "tab-calendar", "09:41");
+    h.click_text("排期对齐");
+    h.frame(vec![]);
+    assert!(h.app.calendar.draft.is_some() && h.app.page == OFFICE_PAGE);
+    shot(&mut h, "edit-event", "09:41");
+    h.app.cancel_edit();
+    settle(&mut h);
+
+    h.click_text("置物架");
+    settle(&mut h);
+    assert!(shown(&h, "季度预算.xlsx"));
+    shot(&mut h, "tab-shelf", "09:41");
+    h.click_text("剪贴板");
+    settle(&mut h);
+    shot(&mut h, "tab-clips", "09:41");
+    h.click_text("https://example.com/roadmap");
+    assert!(h.cmds.iter().any(|cmd| matches!(cmd, Cmd::Copy(text) if text == "https://example.com/roadmap")));
+
+    h.click_text("收尾");
+    settle(&mut h);
+    assert!(h.app.open && h.app.office.view == Some(View::Wrap));
+    h.click_text("‹ 返回");
+    settle(&mut h);
+    assert!(h.app.open && h.app.office.view.is_none() && h.app.page == OFFICE_PAGE);
+}
+
+#[test]
+fn long_lists_scroll_and_short_ones_turn_the_page() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = office();
+    h.app.todos.items = (0..20).map(|i| todo(&format!("事项 {i:02}"), None)).collect();
+    h.app.office.tab = Tab::Tasks;
+    open(&mut h);
+    assert!(shown(&h, "事项 00") && !shown(&h, "事项 12"));
+    h.cursor = Some(h.app.last_island.center() + Vec2::new(0.0, 40.0));
+    for _ in 0..30 { h.wheel(-40.0); }
+    settle(&mut h);
+    assert!(shown(&h, "事项 19") && h.app.page == OFFICE_PAGE, "滚到底停住，不翻页");
+    h.app.office.tab = Tab::Today;
+    settle(&mut h);
     h.wheel(-40.0);
-    assert_eq!((h.app.office_view(), h.app.page), (Some(View::Work), page), "滚轮不误切页面");
-    h.click_text("全部页面");
     settle(&mut h);
-    assert_eq!(h.app.office_view(), None);
-    assert!(h.app.open && (h.app.w.pos - PW).abs() < 1.0);
+    assert_eq!(h.app.page, MUSIC_PAGE, "放得下时滚轮照常翻页");
+}
+
+#[test]
+fn merged_pages_leave_the_dots_but_keep_working() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = office();
+    h.app.settings.office_merged = [true; 3];
+    for (page, tab) in [(TODO_PAGE, Tab::Tasks), (CALENDAR_PAGE, Tab::Calendar), (SHELF_PAGE, Tab::Shelf)] {
+        assert!(h.app.module_on(page), "提醒和同步照常");
+        h.app.show_page(page);
+        assert_eq!((h.app.page, h.app.office.tab), (OFFICE_PAGE, tab));
+    }
+    h.app.hold_open = true;
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..14 {
+        settle(&mut h);
+        seen.insert(h.app.page);
+        h.cursor = Some(h.app.last_island.center());
+        h.app.office.tab = Tab::Today;
+        h.frame(vec![key(egui::Key::ArrowRight)]);
+    }
+    assert!(seen.contains(&OFFICE_PAGE) && seen.contains(&MUSIC_PAGE) && ![TODO_PAGE, CALENDAR_PAGE, SHELF_PAGE].iter().any(|page| seen.contains(page)), "{seen:?}");
+    // 关掉工作台后，原来的页面自动回来。
+    h.app.set_page_visible(OFFICE_PAGE, false);
     h.app.show_page(TODO_PAGE);
-    assert_eq!((h.app.office_view(), h.app.page), (None, TODO_PAGE));
+    assert_eq!(h.app.page, TODO_PAGE);
 }
 
 #[test]
@@ -139,8 +221,7 @@ fn quick_input_adds_searches_and_leaves() {
     let mut h = office();
     h.office_hotkey_pressed = true;
     settle(&mut h);
-    assert_eq!(h.app.office_view(), Some(View::Quick));
-    assert!(h.app.open && h.app.is_editing());
+    assert!(h.app.open && h.app.page == OFFICE_PAGE && h.app.is_editing());
     assert!(h.cmds.iter().any(|cmd| matches!(cmd, Cmd::Focus)), "快捷键唤出后要拿到键盘");
     h.frame(vec![egui::Event::Text("明天下午三点 交周报".into())]);
     h.frame(vec![]);
@@ -153,7 +234,7 @@ fn quick_input_adds_searches_and_leaves() {
     for _ in 0..240 { h.frame(vec![]); }
     assert!(!h.app.open && !h.app.is_editing(), "记完自动收起");
 
-    // 搜索：方向键选到日程，回车打开日程页。
+    // 搜索：方向键选到日程，回车留在工作台的日程分栏。
     h.office_hotkey_pressed = true;
     settle(&mut h);
     h.frame(vec![egui::Event::Text("排期".into())]);
@@ -162,17 +243,21 @@ fn quick_input_adds_searches_and_leaves() {
     h.frame(vec![key(egui::Key::ArrowDown)]);
     h.frame(vec![key(egui::Key::Enter)]);
     h.frame(vec![]);
-    assert_eq!((h.app.office_view(), h.app.page), (None, crate::app::CALENDAR_PAGE));
+    assert_eq!((h.app.page, h.app.office.tab), (OFFICE_PAGE, Tab::Calendar));
     assert_eq!(h.app.todos.items.iter().filter(|item| item.text == "排期").count(), 0);
 
-    // 从工作台进入时 Esc 返回工作台，不留下内容。
+    // Esc 或点叉都清空并回到原来的分栏，岛仔不收起。
     open(&mut h);
-    h.app.office_quick();
-    settle(&mut h);
-    h.frame(vec![egui::Event::Text("半句话".into())]);
-    h.frame(vec![key(egui::Key::Escape)]);
-    h.frame(vec![]);
-    assert_eq!((h.app.office_view(), h.app.is_editing()), (Some(View::Work), false));
+    for leave in ["esc", "close"] {
+        h.app.office_quick();
+        settle(&mut h);
+        h.frame(vec![egui::Event::Text("半句话".into())]);
+        h.frame(vec![]);
+        if leave == "esc" { h.frame(vec![key(egui::Key::Escape)]); } else { h.click(H::local(368.0, 48.0)); }
+        settle(&mut h);
+        assert!(h.app.open && !h.app.is_editing() && h.app.office.query.is_empty(), "{leave}");
+        assert_eq!((h.app.page, h.app.office.tab), (OFFICE_PAGE, Tab::Calendar), "{leave}");
+    }
     assert!(!h.app.todos.items.iter().any(|item| item.text.contains("半句话")));
 }
 
@@ -198,15 +283,13 @@ fn guard_holds_private_alerts_and_hands_them_back() {
     assert!(h.app.alerts.iter().chain(h.app.notice.iter()).any(|alert| alert.title == crate::office::RECAP_TITLE));
     h.app.notice = None;
     h.app.alerts.clear();
-    h.app.office_open_default();
-    h.app.expand_page();
+    h.app.office_open(View::Recap);
     h.app.hold_open = true;
     settle(&mut h);
-    assert_eq!(h.app.office_view(), Some(View::Recap));
     assert!(shown(&h, "合同修改稿"));
     shot(&mut h, "recap", "09:41");
     h.click_text("都看过了");
-    assert!(h.app.office.missed.is_empty() && h.app.office_view() == Some(View::Work));
+    assert!(h.app.office.missed.is_empty() && h.app.office.view.is_none());
 
     // 会议软件占用麦克风时自动开启；手动关掉后，本次通话内不再打开。
     h.app.settings.office_auto_protect = true;
@@ -274,35 +357,106 @@ fn running_meeting_shows_progress_and_warns_before_it_ends() {
 }
 
 #[test]
-fn office_settings_and_daylight_round_trip() {
+fn workbench_settings_round_trip_and_follow_the_old_switch() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut h = office();
     h.app.settings.office_size = Size::Full;
     h.app.settings.office_off_work = 1110;
     h.app.settings.office_hotkey = "Ctrl+Alt+K".into();
-    h.app.settings.skin = Skin::Daylight;
-    h.app.settings.daylight_scene = crate::daylight::Scene::Rain;
+    h.app.settings.office_merged = [true, false, true];
+    h.app.settings.skin = Skin::Rain;
     h.app.settings.save();
     let loaded = crate::model::Settings::load();
-    assert!(loaded.office_mode && !loaded.office_auto_protect && !loaded.office_wrap);
+    assert!(loaded.visible_pages[OFFICE_PAGE] && !loaded.office_auto_protect && !loaded.office_wrap);
     assert_eq!((loaded.office_size, loaded.office_off_work, loaded.office_hotkey.as_str()), (Size::Full, 1110, "Ctrl+Alt+K"));
-    assert_eq!((loaded.skin, loaded.daylight_scene), (Skin::Daylight, crate::daylight::Scene::Rain));
+    assert_eq!((loaded.office_merged, loaded.skin), ([true, false, true], Skin::Rain));
+    // 上一个测试版里开过办公模式的，升级后工作台直接是开着的。
+    let path = crate::model::config_dir().join("settings.txt");
+    std::fs::write(&path, "office_mode=1\nskin=daylight\nvisible_pages=111111111011\npage_order=0,1,2,3,4,5,6,7,8,11,9,10\n").unwrap();
+    let old = crate::model::Settings::load();
+    assert!(old.visible_pages[OFFICE_PAGE] && old.page_order[0] == OFFICE_PAGE && old.skin == Skin::Snow);
+    let _ = std::fs::remove_file(path);
 }
 
 #[test]
-fn daylight_renders_every_scene_in_both_shapes() {
+fn weather_skins_render_in_every_shape_and_dock() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    for scene in crate::daylight::Scene::ALL {
+    let only = std::env::var("DAOZAI_WEATHER_SKIN").ok();
+    for skin in [Skin::Snow, Skin::Rain] {
+        if only.as_deref().is_some_and(|key| key != skin.key()) { continue; }
         for shape in IslandShape::ALL {
-            let mut h = office();
-            h.app.settings.skin = Skin::Daylight;
-            h.app.settings.island_shape = shape;
-            h.app.settings.daylight_scene = scene;
-            let name = format!("daylight-{}-{shape:?}", scene.key());
-            shot(&mut h, &format!("{name}-bar"), "09:41");
-            open(&mut h);
-            assert!(shown(&h, "工作台") && h.app.daylight.sun.iter().any(|&v| v > 0.1));
-            shot(&mut h, &name, "09:41");
+            for dock in Dock::ALL {
+                let mut h = office();
+                h.app.settings.skin = skin;
+                h.app.settings.island_shape = shape;
+                h.app.settings.dock = dock;
+                let name = format!("{}-{shape:?}-{dock:?}", skin.key());
+                h.app.notice = None;
+                h.app.alerts.clear();
+                shot(&mut h, &format!("{name}-bar"), "09:41");
+                open(&mut h);
+                assert!(shown(&h, "剪贴板"));
+                shot(&mut h, &name, "09:41");
+            }
         }
+    }
+}
+
+/// 嵌在任务栏里：收起在任务栏内，展开在任务栏上方；展开时来的通知完整显示。
+#[test]
+fn workbench_opens_clear_of_the_taskbar_and_shows_notices_whole() {
+    use crate::{display_layout::Bounds, extras::{Alert, AlertSource}, taskbar_lane::Slot};
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let bounds = Bounds { left: 0, top: 0, right: 1920, bottom: 1200 };
+    for skin in [Skin::Snow, Skin::Rain] {
+        for (left, right, anchor_right) in [(15, 620, false), (1001, 1469, true)] {
+            let mut h = office();
+            h.app.settings.dock = Dock::Bottom;
+            h.app.settings.taskbar = true;
+            h.app.settings.taskbar_pill = true;
+            h.app.settings.skin = skin;
+            h.app.todos.items.iter_mut().for_each(|item| item.due = None);
+            h.app.settings.read_notifications = true;
+            h.app.notification_apps.observe("mail.app", "邮件");
+            h.app.set_taskbar_slot(Some(Slot { window: 1, bar: Bounds { top: 1140, ..bounds }, left, right, anchor_right, light: false, split: 960 }));
+            h.app.update_taskbar_lane(Some(bounds), 1.25);
+            let away = Some(Pos2::new(900.0, 200.0));
+            let name = format!("lane-{}-{left}", skin.key());
+            shot(&mut h, &format!("{name}-bar"), "09:41");
+            h.app.show_page(OFFICE_PAGE);
+            h.app.hold_open = true;
+            let mut screen = Rect::NOTHING;
+            for _ in 0..120 { screen = island_drag_frame(&mut h, bounds, 1.25, away, None); }
+            for notice in [false, true] {
+                if notice {
+                    h.app.notice = Some(Alert { source: AlertSource::External("mail.app".into()), title: "邮件".into(), body: "合同修改意见已经发出，请在今天下班前确认".into(), page: OFFICE_PAGE, at: h.t, duration: 60.0, bluetooth: None, meeting: None, unread: None });
+                    for _ in 0..50 { island_drag_frame(&mut h, bounds, 1.25, away, None); }
+                }
+                let body = h.app.last_island.translate(-screen.min.to_vec2()) * 1.25;
+                assert!(body.bottom() <= 1140.5 && body.top() >= 0.0 && body.left() >= 0.0 && body.right() <= 1920.0, "{body:?}");
+                assert!((h.app.w.pos - PW).abs() < 1.0 && (h.app.h.pos - h.app.expanded_height()).abs() < 1.0);
+                assert!(h.region.expand(1.0).contains_rect(h.app.last_island), "没有被窗口裁掉");
+            }
+            shot(&mut h, &format!("{name}-notice"), "09:41");
+        }
+    }
+    // 展开时未读消息停在岛旁边，位置和其他页面一致。
+    for dock in Dock::ALL {
+        let mut h = office();
+        h.app.settings.dock = dock;
+        h.app.settings.wechat_notifications = true;
+        h.app.todos.items.clear();
+        let mut beside = Vec::new();
+        for page in [MUSIC_PAGE, OFFICE_PAGE] {
+            h.app.show_page(page);
+            h.app.hold_open = true;
+            settle(&mut h);
+            h.app.receive_messenger_reminder(crate::app::Unread::of(crate::app::Messenger::Wechat));
+            settle(&mut h);
+            let badge = h.app.messenger_badge_rect(Rect::from_min_size(Pos2::ZERO, Vec2::new(WIN_W, WIN_H)), h.app.last_island).expect("未读入口");
+            beside.push((badge.left() - h.app.last_island.right(), badge.right() - h.app.last_island.left(), badge.size()));
+            shot(&mut h, &format!("notice-{dock:?}-{page}"), "09:41");
+        }
+        assert!((beside[0].0 - beside[1].0).abs() < 1.0 && (beside[0].1 - beside[1].1).abs() < 1.0, "{dock:?} {beside:?}");
     }
 }

@@ -25,6 +25,7 @@ pub(crate) fn draw(
             });
             draw_bubbles(painter, rect, radius, phase, brightness);
         }
+        Skin::Snow | Skin::Rain => crate::weather_skin::draw(painter, rect, radius, notch, skin, time, brightness, feather),
         _ => {}
     }
 }

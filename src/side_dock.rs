@@ -5,7 +5,7 @@
 //! AI 额度竖排：环形额度一行一个，余额类图标在上、金额在下。
 //! 吉祥物和岛上歌词是横向内容，侧边停靠时不显示。
 
-use crate::app::{App, Env, Phase, BAR_H_MIN, BAR_W_MIN, PILL_GAP};
+use crate::app::{App, Env, Phase, BAR_H_MIN, BAR_W_MIN, PILL_GAP, PW};
 use crate::bar_layout::{self as bar, ResidentItem};
 use crate::model::{Dock, IslandShape, ResidentDate};
 use crate::paint::{self, Card, H};
@@ -121,13 +121,13 @@ impl App {
     /// 展开面板（页面内容）的左上角。
     pub(crate) fn content_origin(&self, win: Rect) -> Pos2 {
         let height=if self.dock()==Dock::Bottom {self.h.pos}else{self.page_height.pos};
-        self.island_rect(win, self.panel_w(), height).min
+        self.island_rect(win, PW, height).min
     }
 
     /// 侧边停靠的命中区域：收起时是胶囊外扩几点并一直延伸到屏幕边缘，展开时是整个面板。
     pub(crate) fn side_hit_rect(&self, win: Rect, p: f32, page_height: f32) -> Rect {
         let rect = if p > 0.04 || self.open {
-            self.island_rect(win, self.panel_w(), page_height).expand2(Vec2::new(4.0, 2.0))
+            self.island_rect(win, PW, page_height).expand2(Vec2::new(4.0, 2.0))
         } else {
             let (w, h) = (self.w.pos, self.h.pos);
             self.island_rect(win, w, h).expand2(Vec2::new(4.0, 6.0))

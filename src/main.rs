@@ -364,7 +364,7 @@ impl Shell {
             window
         };
         #[cfg(all(windows, feature = "sdk-js", feature = "sdk-material"))]
-        let builtin_lens = app.effective_skin().is_lens();
+        let builtin_lens = app.effective_skin() == daozai::model::Skin::GlassLens;
         #[cfg(all(windows, feature = "sdk-material"))]
         if let Some(error) = daozai::material::take_startup_failure() {
             #[cfg(feature = "sdk-js")]

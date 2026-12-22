@@ -149,7 +149,7 @@ impl App {
         let day=if self.calendar.agenda {view.month.max(chrono::Local::now().date_naive())}else{view.day};
         let draft=uid.and_then(|uid|self.calendar.local.iter().find(|entry|entry.event.uid==uid)).map(Draft::edit)
             .unwrap_or_else(||Draft::new(day));
-        self.show_page(CALENDAR_PAGE);self.calendar.draft=Some(draft);
+        if self.page!=crate::app::OFFICE_PAGE {self.show_page(CALENDAR_PAGE);}self.calendar.draft=Some(draft);
     }
     pub(crate) fn save_calendar_editor(&mut self){
         let Some(mut draft)=self.calendar.draft.take() else{return;};

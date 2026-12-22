@@ -1290,7 +1290,7 @@ impl App {
     pub(crate) fn open_task_dialog(&mut self,index:usize){
         if let Some(task)=self.todos.items.get(index){
             let draft=TaskDraft{index:Some(index),source_image:None,original:task.text.clone(),text:task.text.clone(),due:task.due.clone().unwrap_or_default(),error:String::new(),focused:false,reminder_only:false,repeat:task.repeat,picker:crate::task_picker::ReminderPicker::new(task.due.as_deref())};
-            self.show_page(4);self.task_dialog=Some(draft);
+            if self.page!=crate::app::OFFICE_PAGE {self.show_page(4);}self.task_dialog=Some(draft);
         }
     }
     pub(crate) fn open_task_reminder(&mut self,index:usize){
@@ -2252,7 +2252,7 @@ pub(crate) fn settings_search_items(tab: usize) -> &'static [(Target, SettingsTe
             (Target::Language, ("界面语言", "Language"), NO_SEARCH_ALIAS),
             #[cfg(windows)]
             (Target::TrayButton, ("在岛上显示托盘按钮", "Show tray button on the island"), NO_SEARCH_ALIAS),
-            (Target::OfficeMode, ("办公模式", "Office mode"), ("工作台|办公|快捷输入|演示保护|共享屏幕|下班收尾|下班时间|日报", "Workbench|Quick input|Presentation guard|Screen sharing|Wrap up|Off work|Daily report")),
+            (Target::OfficeMode, ("工作台", "Workbench"), ("办公模式|办公|快捷输入|演示保护|共享屏幕|下班收尾|下班时间|日报", "Office mode|Quick input|Presentation guard|Screen sharing|Wrap up|Off work|Daily report")),
             #[cfg(windows)]
             (Target::OpenIsland, ("呼出岛仔", "Open Daozai"), ("快捷键|临时细线|临时隐藏", "Shortcut|Shortcuts|Toggle strip")),
             #[cfg(windows)]
@@ -3633,7 +3633,7 @@ impl App {
                             if self.plugins.page_shortcut_settings(ui,&mut self.settings.show_page_shortcuts,&mut self.settings.hide_page_arrows) {
                                 ui.separator();
                             }
-                            let descriptions:[&str;crate::app::PAGE_NAMES.len()]=[crate::tr!("播放控制与同步歌词", "Playback controls and synced lyrics"),crate::tr!("番茄钟与休息计时", "Pomodoro and break timers"),crate::tr!("喝水与久坐提醒", "Hydration and stand-up alerts"),crate::tr!("临时收纳文件位置", "Temporarily hold files"),crate::tr!("任务清单与到期提醒", "Task lists and due alerts"),crate::tr!("邮件摘要与验证码", "Mail summaries and verification codes"),crate::tr!("Agent 剩余额度和账号切换", "Remaining AI usage and account switching"),crate::tr!("月历、邮件邀请与工作日程", "Calendar, email invitations, and work events"),crate::tr!("当地天气与七日预报", "Local weather and a seven-day forecast"),crate::tr!("处理器、显卡、内存、网络与磁盘", "CPU, GPU, memory, network, and disk"),crate::tr!("蓝牙设备连接状态与多来源电量", "Bluetooth connection status and battery levels"),crate::tr!("拖动时间轴，查看天气与安排", "Drag through forecasts and plans")];
+                            let descriptions:[&str;crate::app::PAGE_NAMES.len()]=[crate::tr!("播放控制与同步歌词", "Playback controls and synced lyrics"),crate::tr!("番茄钟与休息计时", "Pomodoro and break timers"),crate::tr!("喝水与久坐提醒", "Hydration and stand-up alerts"),crate::tr!("临时收纳文件位置", "Temporarily hold files"),crate::tr!("任务清单与到期提醒", "Task lists and due alerts"),crate::tr!("邮件摘要与验证码", "Mail summaries and verification codes"),crate::tr!("Agent 剩余额度和账号切换", "Remaining AI usage and account switching"),crate::tr!("月历、邮件邀请与工作日程", "Calendar, email invitations, and work events"),crate::tr!("当地天气与七日预报", "Local weather and a seven-day forecast"),crate::tr!("处理器、显卡、内存、网络与磁盘", "CPU, GPU, memory, network, and disk"),crate::tr!("蓝牙设备连接状态与多来源电量", "Bluetooth connection status and battery levels"),crate::tr!("拖动时间轴，查看天气与安排", "Drag through forecasts and plans"),crate::tr!("日程、待办、文件和剪贴板放在一页", "Schedule, tasks, files and clipboard in one page")];
                             settings_hint(ui,crate::tr!("拖动左侧手柄调整岛上顺序。关闭后暂停后台运行，保留已有数据。选择「关闭并隐藏」可从设置左栏收起入口，合并入口需隐藏组内所有功能。", "Drag the handles to reorder pages. Turning a feature off pauses it and keeps its data. To hide a group from the sidebar, hide all its features."));
                             use crate::model::OrderedPage;
                             #[derive(Clone)]
@@ -3676,7 +3676,7 @@ impl App {
                                             setting_row_text(ui,self.navigation_page_name(page),descriptions[page],text_w);
                                             ui.add_enabled_ui(can_disable,|ui|switch(ui,&mut visible));
                                             let change_hidden=page_visibility_action(ui,visible,hidden,can_disable);
-                                            if ui.add_sized([jump_w,26.0],egui::Button::new(egui::RichText::new(crate::tr!("设置 ›", "Settings ›")).size(12.0)).frame(false)).on_hover_text(crate::tr!("打开「{}」设置", "Open {} settings"; self.navigation_page_name(page))).clicked(){jump=Some(crate::app::PAGE_SETTINGS_TABS[page]);}
+                                            if ui.add_sized([jump_w,26.0],egui::Button::new(egui::RichText::new(crate::tr!("设置 ›", "Settings ›")).size(12.0)).frame(false)).on_hover_text(crate::tr!("打开「{}」设置", "Open {} settings"; self.navigation_page_name(page))).clicked(){jump=Some(crate::app::PAGE_SETTINGS_TABS[page]);if page==crate::app::OFFICE_PAGE {self.focus_office_settings();}}
                                             if change_hidden {
                                                 self.set_page_settings_hidden(page,!hidden);
                                             } else if visible!=self.settings.visible_pages[page] {
@@ -3952,16 +3952,32 @@ impl App {
                         self.avoidance.settings(ui,&mut self.settings);
                         #[cfg(windows)]
                         self.mcp_settings(ui);
-                        settings_label(ui, crate::tr!("办公模式", "Office mode"));
+                        settings_label(ui, crate::tr!("工作台", "Workbench"));
                         settings_card(ui, |ui| {
                             use crate::office::Size;
-                            let before = (self.settings.office_mode, self.settings.office_size, self.settings.office_auto_protect, self.settings.office_wrap, self.settings.office_off_work, self.settings.office_hotkey.clone());
-                            settings_search_focus::row(ui, Target::OfficeMode, |ui| setting_row(ui, crate::tr!("办公模式", "Office mode"),
-                                crate::tr!("展开岛仔时先看到今天的日程、待办和消息，原来的页面都还在。", "Opens to your schedule, tasks and messages. Every page is still available."), &mut self.settings.office_mode));
-                            if self.settings.office_mode {
-                                settings_control_row_right(ui, crate::tr!("工作台大小", "Size"), |ui| {
-                                    settings_segmented(ui, &mut self.settings.office_size, &[(Size::Compact, crate::tr!("小", "Small")), (Size::Standard, crate::tr!("中", "Medium")), (Size::Full, crate::tr!("大", "Large"))], 62.0);
+                            let before = (self.settings.office_merged, self.settings.office_size, self.settings.office_auto_protect, self.settings.office_wrap, self.settings.office_off_work, self.settings.office_hotkey.clone());
+                            let mut on = self.office_on();
+                            settings_search_focus::row(ui, Target::OfficeMode, |ui| setting_row(ui, crate::tr!("工作台", "Workbench"),
+                                crate::tr!("多一个独立的页面，日程、待办、文件和剪贴板都能在里面直接用。", "Adds a page for your schedule, tasks, files and clipboard."), &mut on));
+                            if on != self.office_on() {
+                                self.set_page_visible(crate::app::OFFICE_PAGE, on);
+                                if on { self.go(crate::app::OFFICE_PAGE, 1.0); }
+                                self.settings.save();
+                                ctx.request_repaint_of(egui::ViewportId::ROOT);
+                            }
+                            if self.office_on() {
+                                settings_control_row_right(ui, crate::tr!("页面高度", "Height"), |ui| {
+                                    settings_segmented(ui, &mut self.settings.office_size, &[(Size::Standard, crate::tr!("标准", "Standard")), (Size::Full, crate::tr!("加高", "Tall"))], 62.0);
                                 });
+                                ui.separator();
+                                settings_hint(ui, crate::tr!("这些功能工作台里都有。打开后不再单独占一页，提醒和同步照常。", "These are already in the workbench. Turn on to hide their separate pages. Alerts and sync keep working."));
+                                for (slot, page, label) in [
+                                    (0, crate::app::TODO_PAGE, crate::tr!("隐藏「待办」页面", "Hide the Tasks page")),
+                                    (1, crate::app::CALENDAR_PAGE, crate::tr!("隐藏「日程」页面", "Hide the Calendar page")),
+                                    (2, crate::app::SHELF_PAGE, crate::tr!("隐藏「置物架」页面", "Hide the Shelf page")),
+                                ] {
+                                    if self.module_on(page) { setting_row(ui, label, "", &mut self.settings.office_merged[slot]); }
+                                }
                                 ui.separator();
                                 ui.vertical(|ui| {
                                     ui.label(egui::RichText::new(crate::tr!("快捷输入", "Quick input")).size(13.0));
@@ -3988,7 +4004,7 @@ impl App {
                                     settings_control_row_right(ui, crate::tr!("下班时间", "Off work at"), |ui| { time_stepper(ui, &mut self.settings.office_off_work, "office-off-work"); });
                                 }
                             }
-                            if before != (self.settings.office_mode, self.settings.office_size, self.settings.office_auto_protect, self.settings.office_wrap, self.settings.office_off_work, self.settings.office_hotkey.clone()) {
+                            if before != (self.settings.office_merged, self.settings.office_size, self.settings.office_auto_protect, self.settings.office_wrap, self.settings.office_off_work, self.settings.office_hotkey.clone()) {
                                 self.settings.save();
                                 ctx.request_repaint_of(egui::ViewportId::ROOT);
                             }
@@ -4005,7 +4021,7 @@ impl App {
                             // 待重启的提示不折叠，收起「高级」也能看到。
                             let needs_restart = self.settings.render_compat != self.render_compat_running;
                             #[cfg(all(windows, feature="sdk-js", feature="sdk-material"))]
-                            let needs_restart = needs_restart && !self.effective_skin().is_lens();
+                            let needs_restart = needs_restart && self.effective_skin() != crate::model::Skin::GlassLens;
                             if needs_restart {
                                 ui.horizontal(|ui|{
                                     ui.label(egui::RichText::new(crate::tr!("兼容渲染重启岛仔后生效", "Restart Daozai to apply compatibility rendering.")).size(12.0).color(Color32::from_rgb(230,150,40)));
@@ -4019,7 +4035,7 @@ impl App {
                         settings_card(ui,|ui|{
                             use crate::model::{self as model,Skin};
                             #[cfg(all(windows, feature="sdk-js", feature="sdk-material"))]
-                            let was_lens = self.effective_skin().is_lens();
+                            let was_lens = self.effective_skin() == Skin::GlassLens;
                             let skin = settings_search_focus::row(ui, Target::Skin, |ui| {
                                 #[cfg(feature="sdk-js")]
                                 let plugin_picker=self.plugins.appearance_picker(ui,crate::sdk_spike::local::appearance_assets::Kind::Skin,Some(&mut self.settings.skin));
@@ -4033,16 +4049,9 @@ impl App {
                                 settings_hint(ui,skin.description());
                                 skin
                             });
-                            if skin == Skin::Daylight {
-                                use crate::daylight::Scene;
-                                let scenes=Scene::ALL.map(|scene|(scene,scene.label()));
-                                settings_control_row_right(ui,crate::tr!("天光", "Light"),|ui|{
-                                    if settings_segmented(ui,&mut self.settings.daylight_scene,&scenes,44.0) {self.settings.save();ctx.request_repaint_of(egui::ViewportId::ROOT);}
-                                });
-                            }
                             #[cfg(all(windows, feature="sdk-js", feature="sdk-material"))]
                             {
-                                let lens = skin.is_lens();
+                                let lens = skin == Skin::GlassLens;
                                 if lens != was_lens {
                                     ctx.request_repaint_of(egui::ViewportId::ROOT);
                                 }
