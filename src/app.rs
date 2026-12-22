@@ -2198,6 +2198,7 @@ impl App {
 
     fn expand_page(&mut self) {
         if !self.open && self.page==TIME_ISLAND_PAGE {self.time_island=Default::default();}
+        if !self.open && self.page==MAIL_PAGE {self.mail.manage.unread_only=true;}
         self.open=true;
         self.tune_opening();
         self.w.target=PW;self.h.target=self.expanded_height();
@@ -2747,6 +2748,7 @@ impl App {
         }
         self.page = page;
         if page==TIME_ISLAND_PAGE {self.time_island=Default::default();}
+        if page==MAIL_PAGE {self.mail.manage.unread_only=true;}
         if page==CALENDAR_PAGE {self.request_calendar_month(false);}
         self.page_to_offset = next_offset;
         self.page_t0 = self.t;

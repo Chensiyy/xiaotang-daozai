@@ -1982,6 +1982,10 @@ impl H {
         self.frame(vec![egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() }]);
         self.frame(vec![egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() }]);
     }
+    fn show_all_mail(&mut self) {
+        self.app.show_page(crate::app::MAIL_PAGE);
+        self.app.mail.manage.unread_only=false;
+    }
     fn click_text(&mut self,label:&str){
         if !self.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t)if t.galley.text()==label))&&self.app.notice.is_some(){self.click_notice_badge();}
         let point=self.shapes.iter().find_map(|s|match &s.shape{egui::Shape::Text(t)if t.galley.text()==label&&t.opacity_factor>0.9&&s.clip_rect.contains(t.visual_bounding_rect().center())=>Some(t.visual_bounding_rect().center()),_=>None}).unwrap_or_else(||panic!("未找到可点击文字：{label}"));
@@ -6230,7 +6234,7 @@ fn mail_row_opens_summary_and_back_returns() {
         },
         new: true,
     });
-    h.app.show_page(5);
+    h.show_all_mail();
     h.hover(Pos2::new(WIN_W / 2.0, 12.0), 0.6);
     h.hover(H::local(300.0, 50.0), 0.4);
     h.click(H::local(300.0, 50.0));
@@ -9751,7 +9755,7 @@ fn mail_details_show_the_receiving_account_when_two_accounts_share_a_uid() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
     h.app.mail.accounts=vec![crate::mail::Account {use_windows_proxy: false, custom: None, email:"first@qq.com".into(),provider:crate::mail::Provider::Qq,enabled:true},crate::mail::Account {use_windows_proxy: false, custom: None, email:"work@icloud.com".into(),provider:crate::mail::Provider::ICloud,enabled:true}];
     h.app.mail.recent=["first@qq.com","work@icloud.com"].into_iter().map(|account|crate::mail::Item {received_unix: None, account:account.into(),from:"产品团队".into(),subject:"评审安排".into(),time:"09:41".into(),code:None,html: String::new().into(), summary:"请查看会议安排。".into(),links:vec![],meeting:None,uid:42}).collect();
-    h.app.show_page(5);h.hover(H::local(300.0,60.0),1.0);
+    h.show_all_mail();h.hover(H::local(300.0,60.0),1.0);
     for (row,account) in ["first@qq.com","work@icloud.com"].into_iter().enumerate(){
         h.hover(H::local(280.0,64.0+row as f32*21.5),0.6);h.click(H::local(280.0,64.0+row as f32*21.5));h.hover(H::local(300.0,90.0),0.1);
         assert_eq!(h.app.mail.open_uid,Some((account.into(),42)));
@@ -10546,7 +10550,7 @@ fn mailbox_scroll_reaches_older_mail_without_changing_pages() {
     h.app.mail.accounts=vec![crate::mail::Account {use_windows_proxy: false, custom: None, email:"test@qq.com".into(),provider:crate::mail::Provider::Qq,enabled:true}];
     h.app.mail.recent=(1..=8).map(|uid|crate::mail::Item {received_unix: None, account:"test@qq.com".into(),from:format!("来源 {uid}"),subject:format!("邮件 {uid}"),time:"11-03 09:41".into(),code:Some(format!("{uid:06}")),html: String::new().into(), summary:String::new().into(),links:vec![],meeting:None,uid}).collect();
     for item in h.app.mail.recent.clone(){h.app.mail.privacy.observe(&item,true,h.app.t,chrono::Utc::now().timestamp());}
-    h.app.show_page(5);h.hover(H::local(200.0,90.0),1.0);
+    h.show_all_mail();h.hover(H::local(200.0,90.0),1.0);
     h.frame(vec![egui::Event::MouseWheel{unit:egui::MouseWheelUnit::Line,delta:egui::vec2(0.0,-1.0),modifiers:Default::default()}]);
     h.frame(vec![]);
     assert!(h.interactive_transition,"滚轮松开后内容仍在平滑滚动");
@@ -10653,7 +10657,7 @@ fn long_mail_lists_only_layout_the_visible_rows(){
     h.app.settings.pet=false;
     h.app.mail.accounts=vec![crate::mail::Account {use_windows_proxy: false, custom: None, email:"work@qq.com".into(),provider:crate::mail::Provider::Qq,enabled:true}];
     h.app.mail.recent=(0..60).map(|i|crate::mail::Item {received_unix: None, account:"work@qq.com".into(),from:format!("发件人 {i}"),subject:format!("第 {i} 封邮件标题"),time:"09:41".into(),code:None,html: String::new().into(), summary:String::new().into(),links:vec![],meeting:None,uid:i}).collect();
-    h.app.show_page(5);h.hover(H::local(300.0,60.0),1.0);
+    h.show_all_mail();h.hover(H::local(300.0,60.0),1.0);
     let count=h.ctx.fonts(|fonts|fonts.num_galleys_in_cache());
     assert!(count<100,"60 封邮件不应全部排版，当前缓存了 {count} 个文字布局");
     for _ in 0..15{h.wheel(-40.0);h.hover(H::local(300.0,60.0),0.1);}
@@ -11771,7 +11775,7 @@ fn mailbox_wheel_stays_in_list_with_hidden_cards_and_short_lists() {
         if mode>=2 {for item in h.app.mail.recent.clone(){h.app.mail.privacy.observe(&item,true,h.app.t,chrono::Utc::now().timestamp());}}
         h.app.settings.mail_code=mode!=2;
         let cursor=H::local(if mode==3 && count>0{220.0}else{65.0},90.0);
-        h.app.show_page(5);h.hover(cursor,1.0);
+        h.show_all_mail();h.hover(cursor,1.0);
         for delta in [300.0,-900.0,-300.0,900.0,300.0] {
             h.wheel(delta);h.hover(cursor,0.3);
             assert_eq!(h.app.page(),5,"模式 {mode}、{count} 封邮件：列表范围内和滚动边界不能触发翻页");
@@ -11784,7 +11788,7 @@ fn mailbox_compact_third_row_stays_visible_below_the_toolbar(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
     h.app.mail.accounts=vec![crate::mail::Account {use_windows_proxy:false,custom:None,email:"test@qq.com".into(),provider:crate::mail::Provider::Qq,enabled:true}];
     h.app.mail.recent=(1..=6).map(|uid|crate::mail::Item {received_unix:None,account:"test@qq.com".into(),from:format!("来源 {uid}"),subject:format!("邮件 {uid}"),time:"09:41".into(),code:None,html: String::new().into(), summary:String::new().into(),links:vec![],meeting:None,uid}).collect();
-    h.app.show_page(5);h.hover(H::local(200.0,90.0),1.0);
+    h.show_all_mail();h.hover(H::local(200.0,90.0),1.0);
     let third=h.ctx.read_response(egui::Id::new(("card",true,("mail-row",3u32,"test@qq.com")))).expect("第三封邮件应完整可见");
     assert!(third.rect.bottom()<=H::local(380.0,122.0).y+0.5);
     h.click(third.rect.center());
@@ -13594,6 +13598,30 @@ fn mail_view_groups_accounts_and_scopes_bulk_operations() {
     h.hover(H::local(289.0,80.0),0.1);
     assert!(h.app.mail.manage.view_account.is_none());
     assert!(text(&h,"第二账号同 UID"));
+}
+
+#[test]
+fn mailbox_defaults_to_unread_on_entry_and_keeps_manual_selection(){
+    use crate::app::{MAIL_PAGE,MUSIC_PAGE};
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    let mut h=managed_mail_fixture();
+    let row=|h:&H,uid:u32|h.ctx.read_response(egui::Id::new(("card",true,("mail-row",uid,"manage@example.com")))).is_some();
+    assert!(row(&h,1)&&!row(&h,2),"首次进入只显示未读邮件");
+    h.click(H::local(60.0,42.0));
+    h.hover(H::local(220.0,80.0),0.5);
+    assert!(row(&h,1)&&row(&h,2),"切到全部后保持选择");
+    h.app.show_page(MUSIC_PAGE);
+    h.hover(H::local(220.0,80.0),0.5);
+    h.app.go(MAIL_PAGE,1.0);
+    h.hover(H::local(220.0,80.0),0.5);
+    assert!(row(&h,1)&&!row(&h,2),"切回邮箱后恢复未读");
+    h.click(H::local(60.0,42.0));
+    assert!(!h.app.mail.manage.unread_only);
+    h.hover(Pos2::new(5.0,300.0),5.0);
+    assert!(!h.app.open);
+    h.app.show_page(MAIL_PAGE);
+    h.hover(H::local(220.0,80.0),0.5);
+    assert!(row(&h,1)&&!row(&h,2),"重新展开邮箱时恢复未读");
 }
 
 #[test]
