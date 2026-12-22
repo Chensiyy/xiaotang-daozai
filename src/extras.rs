@@ -1833,9 +1833,9 @@ pub(crate) fn settings_label(ui:&mut egui::Ui,text:&str){
     ui.label(egui::RichText::new(text).size(11.5).color(settings_color(ctx,Color32::from_gray(185),Color32::from_gray(70))));
     ui.add_space(2.0);
 }
-const SUPPORT_RECENT_URI: &str = "support-recent-uri";
-const SUPPORT_WALL_URI: &str = "support-wall-uri";
-const BUNDLED_SUPPORTERS: usize = 108;
+const SUPPORT_RECENT: &str = "support-recent";
+const SUPPORT_WALL: &str = "support-wall";
+const BUNDLED_SUPPORTERS: usize = 275;
 
 fn about_sponsor(ui:&mut egui::Ui){
     let accent=settings_color(ui.ctx(),Color32::from_rgb(204,188,255),Color32::from_rgb(99,67,168));
@@ -1876,7 +1876,7 @@ fn support_author(ui:&mut egui::Ui, supporters: &mut crate::supporters::State){
     settings_card(ui,|ui|{
     let snapshot = supporters.snapshot();
     if wall {
-        release_support_image(ui.ctx(), SUPPORT_RECENT_URI);
+        release_support_image(ui.ctx(), SUPPORT_RECENT);
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(crate::tr!("感谢墙", "Supporters")).size(17.0).strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1885,16 +1885,17 @@ fn support_author(ui:&mut egui::Ui, supporters: &mut crate::supporters::State){
                 }
             });
         });
-        ui.label(egui::RichText::new(crate::tr!("按累计支持排序", "Ranked by total contributions")).size(11.0).weak());
+        ui.label(egui::RichText::new(crate::tr!("小唐的几款软件共用这面墙，按累计支持排序", "Ranked by total contributions across all apps")).size(11.0).weak());
         ui.add_space(4.0);
-        let image = match snapshot {
-            Some(data) => egui::Image::from_bytes(format!("bytes://supporters/wall-{}.webp", data.version), data.wall.clone()),
-            None => egui::Image::new(egui::include_image!("../assets/support/wall.webp")),
-        }.fit_to_original_size(1.0).max_width(ui.available_width()).alt_text(crate::tr!("岛仔感谢墙", "Daozai supporters"));
-        add_support_image(ui, image, SUPPORT_WALL_URI);
+        let (version, bytes) = match snapshot {
+            Some(data) => (data.version.as_str(), data.wall.as_ref()),
+            None => ("bundled", include_bytes!("../assets/support/wall.webp").as_slice()),
+        };
+        add_support_image(ui, SUPPORT_WALL, version, bytes, egui::vec2(ui.available_width(), f32::INFINITY),
+            crate::tr!("小唐的感谢墙", "Xiaotang supporters"));
         return;
     }
-    release_support_image(ui.ctx(), SUPPORT_WALL_URI);
+    release_support_image(ui.ctx(), SUPPORT_WALL);
     if !open {
         release_support_codes(ui.ctx());
         ui.spacing_mut().item_spacing.y=6.0;
@@ -1952,14 +1953,15 @@ fn support_author(ui:&mut egui::Ui, supporters: &mut crate::supporters::State){
     if !open {
         ui.separator();
         let count = snapshot.map_or(BUNDLED_SUPPORTERS, |data| data.count);
-        ui.label(crate::tr!("已有 {count} 位朋友请岛仔喝过咖啡", "{count} people have supported Daozai";));
+        ui.label(crate::tr!("已有 {count} 位朋友请小唐喝过咖啡", "{count} people have supported Xiaotang";));
         let view_wall = ui.horizontal_wrapped(|ui| {
             ui.label(egui::RichText::new(crate::tr!("最近支持", "Recent Supporters")).size(11.0).weak());
-            let image = match snapshot {
-                Some(data) => egui::Image::from_bytes(format!("bytes://supporters/recent-{}.webp", data.version), data.recent.clone()),
-                None => egui::Image::new(egui::include_image!("../assets/support/recent.webp")),
-            }.max_size(egui::vec2(190.0, 29.0)).alt_text(crate::tr!("最近支持的朋友", "Recent Daozai supporters"));
-            add_support_image(ui, image, SUPPORT_RECENT_URI);
+            let (version, bytes) = match snapshot {
+                Some(data) => (data.version.as_str(), data.recent.as_ref()),
+                None => ("bundled", include_bytes!("../assets/support/recent.webp").as_slice()),
+            };
+            add_support_image(ui, SUPPORT_RECENT, version, bytes, egui::vec2(190.0, 29.0),
+                crate::tr!("最近支持的朋友", "Recent supporters"));
             ui.link(crate::tr!("查看感谢墙 →", "View supporters →")).clicked()
         }).inner;
         if view_wall {
@@ -1967,33 +1969,42 @@ fn support_author(ui:&mut egui::Ui, supporters: &mut crate::supporters::State){
             supporters.refresh_on_open(ui.ctx());
         }
     } else {
-        release_support_image(ui.ctx(), SUPPORT_RECENT_URI);
+        release_support_image(ui.ctx(), SUPPORT_RECENT);
     }
     });
 }
 
-fn add_support_image(ui: &mut egui::Ui, image: egui::Image<'_>, key: &str) {
-    if let Some(uri) = image.uri() {
-        let previous = ui.ctx().data_mut(|data| {
-            let slot = data.get_temp_mut_or_default::<String>(egui::Id::new(key));
-            (slot.as_str() != uri).then(|| std::mem::replace(slot, uri.to_owned()))
-        });
-        if let Some(previous) = previous.filter(|old| !old.is_empty()) {
-            ui.ctx().forget_image(&previous);
+type SupportTexture = (String, usize, egui::TextureHandle);
+
+fn add_support_image(ui: &mut egui::Ui, key: &str, version: &str, bytes: &[u8], size: egui::Vec2, alt: &str) {
+    let id = egui::Id::new(key);
+    let limit = ui.input(|input| input.max_texture_side);
+    let cached = ui.ctx().data(|data| data.get_temp::<SupportTexture>(id));
+    let texture = match cached {
+        Some((v, side, texture)) if v == version && side == limit => texture,
+        _ => {
+            let Ok(mut image) = image::load_from_memory(bytes) else { return };
+            // 名单较长时只缩小显示用的贴图，保留原始缓存。
+            if image.width().max(image.height()) as usize > limit {
+                image = image.thumbnail(limit as u32, limit as u32);
+            }
+            let rgba = image.into_rgba8();
+            let pixels = egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], &rgba);
+            let texture = ui.ctx().load_texture(key, pixels, egui::TextureOptions::LINEAR);
+            ui.ctx().data_mut(|data| data.insert_temp(id, (version.to_owned(), limit, texture.clone())));
+            texture
         }
-    }
-    ui.add(image);
+    };
+    ui.add(egui::Image::new(&texture).fit_to_original_size(1.0).max_size(size).alt_text(alt));
 }
 
 fn release_support_image(ctx: &egui::Context, key: &str) {
-    if let Some(uri) = ctx.data_mut(|data| data.remove_temp::<String>(egui::Id::new(key))) {
-        ctx.forget_image(&uri);
-    }
+    ctx.data_mut(|data| data.remove::<SupportTexture>(egui::Id::new(key)));
 }
 
 fn release_support_images(ctx: &egui::Context) {
-    let uris = ctx.data_mut(|data| [SUPPORT_RECENT_URI, SUPPORT_WALL_URI].map(|key| data.remove_temp::<String>(egui::Id::new(key))));
-    for uri in uris.into_iter().flatten() { ctx.forget_image(&uri); }
+    release_support_image(ctx, SUPPORT_RECENT);
+    release_support_image(ctx, SUPPORT_WALL);
 }
 pub(crate) fn settings_control_row(ui:&mut egui::Ui,title:&str,label_width:f32,controls:impl FnOnce(&mut egui::Ui)->egui::Response)->egui::Response{
     ui.horizontal(|ui|{

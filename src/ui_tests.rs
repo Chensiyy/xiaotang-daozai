@@ -11068,7 +11068,7 @@ fn about_support_preview() {
     let events=std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));let input=events.clone();
     egui::Context::set_immediate_viewport_renderer(move|ctx,mut viewport|{
         let id=viewport.ids.this;
-        let raw=egui::RawInput{viewport_id:id,screen_rect:Some(Rect::from_min_size(Pos2::ZERO,egui::vec2(690.0,560.0))),
+        let raw=egui::RawInput{viewport_id:id,max_texture_side:Some(2048),screen_rect:Some(Rect::from_min_size(Pos2::ZERO,egui::vec2(690.0,560.0))),
             events:std::mem::take(&mut *input.lock().unwrap()),
             viewports:std::iter::once((id,egui::ViewportInfo{native_pixels_per_point:Some(1.0),..Default::default()})).collect(),..Default::default()};
         *capture.lock().unwrap()=Some(ctx.run(raw,|ctx|(viewport.viewport_ui_cb)(ctx)));
@@ -11101,7 +11101,7 @@ fn about_support_preview() {
                 let labels: &[&str] = match mode {
                     "closed" => &["请喝咖啡 · 支持作者", "完全自愿 · 感谢每一份支持 · 不影响功能使用", "最近支持", "查看感谢墙 →", "AI会员订阅自助充值小站", "低价代充，友情赞助", "进入店铺 ↗"],
                     "open" => &["返回", "完全自愿 · 感谢每一份支持 · 不影响功能使用"],
-                    _ => &["感谢墙", "← 返回", "按累计支持排序"],
+                    _ => &["感谢墙", "← 返回", "小唐的几款软件共用这面墙，按累计支持排序"],
                 };
                 for &label in labels {
                     let shape=child.shapes.iter().find(|shape|matches!(&shape.shape,egui::Shape::Text(text) if text.galley.text()==label)).unwrap_or_else(||panic!("{mode} 状态的控件必须可见：{label}"));
