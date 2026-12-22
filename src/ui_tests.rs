@@ -3183,6 +3183,7 @@ fn web_video_is_hidden_without_changing_music_preferences(){
     h.hover(Pos2::new(WIN_W/2.0,12.0),0.5);
     h.click(H::local(74.0,118.0));
     assert!(!h.app.show_lyrics,"回到歌曲时应恢复原来的词按钮");
+    assert!(h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="词")),"歌词开关显示「词」");
 }
 
 #[test]
