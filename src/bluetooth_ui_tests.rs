@@ -883,6 +883,7 @@ fn wireless_compat_settings_follow_install_and_switch() {
     h.app.wireless_devices=vec![Device{id:format!("{id}#mouse"),..powered_receiver_fixture()}];
     for _ in 0..3 {frame(&mut h,wireless);}
     assert!(texts(&h).iter().any(|s|s.contains("已识别 2 个接收器 · 1 个读到电量")));
+    assert!(texts(&h).iter().any(|s|s.contains("当前仅能识别型号，无法读取电量")));
     save_preview(&h,"wireless-smart-match.png");
     action(&mut h,"核对电量");
     action(&mut h,"电量不准");

@@ -344,7 +344,9 @@ impl Session {
                         self.save_failed = false;
                         self.copied = false;
                     }
-                    if item.known && level.is_none() {
+                    if item.known && item.route == "None" {
+                        settings_hint(ui, crate::tr!("当前仅能识别型号，无法读取电量。", "Device recognized. Battery readings are unavailable."));
+                    } else if item.known && level.is_none() {
                         settings_hint(
                             ui,
                             crate::tr!(

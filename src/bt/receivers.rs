@@ -578,6 +578,12 @@ pub(crate) struct Candidate {
     pub hid: Vec<String>,
 }
 
+// 仅在适配页按 USB 实际产品名和接口组合识别，不将同编号设备加入无线轮询。
+fn ocean_sound(vid: u16, pid: u16, product: &str, usages: &[(Option<u8>, u16, u16)]) -> bool {
+    (vid, pid) == (0x8888, 0x1717) && product.trim().eq_ignore_ascii_case("OceanSound MTM SUB")
+        && usages.contains(&(Some(2), 0x000c, 1)) && usages.contains(&(Some(3), 0xff00, 0x55aa))
+}
+
 fn match_candidates(
     instances: &[String],
     devices: &[Device],
@@ -612,8 +618,9 @@ fn match_candidates(
         let name = known.map(|device| device.name.clone())
             .or_else(|| usb_product_name(instance))
             .unwrap_or_else(|| "USB HID".into());
+        let recognized = known.is_some() || ocean_sound(receiver.vid, receiver.pid, &name, &usages);
         rows.push(Candidate {
-            id, name, known: known.is_some(), route, hid,
+            id, name, known: recognized, route, hid,
             usb: format!("{:04X}:{:04X}", receiver.vid, receiver.pid),
         });
     }
@@ -1257,6 +1264,17 @@ mod tests {
             assert_eq!(devices.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), expected);
             assert!(devices.iter().all(|device| device.battery.is_none() && device.reading.is_none()));
         }
+    }
+
+    #[test]
+    fn ocean_sound_requires_the_product_and_both_interfaces() {
+        let interfaces=[(Some(2),0x000c,1),(Some(3),0xff00,0x55aa)];
+        let name="OceanSound MTM SUB";
+        assert!(ocean_sound(0x8888,0x1717,name,&interfaces));
+        assert!(!ocean_sound(0x8888,0x1717,"USB Audio",&interfaces));
+        assert!(!ocean_sound(0x8888,0x1717,name,&interfaces[..1]));
+        assert!(!ocean_sound(0x8888,0x1718,name,&interfaces));
+        assert!(receiver_snapshot_with_product(None,[r"USB\VID_8888&PID_1717\TEST"],|_|Some(name.into())).is_empty());
     }
 
     #[test]
