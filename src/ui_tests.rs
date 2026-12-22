@@ -11036,7 +11036,8 @@ fn mail_report_save_and_failure_paths() {
     }
     fn click(h:&mut H,label:&str){
         frame(h,vec![]);frame(h,vec![]);
-        let point=h.shapes.iter().find_map(|s|match &s.shape{egui::Shape::Text(t)if t.galley.text()==label=>Some(t.visual_bounding_rect().center()),_=>None}).unwrap();
+        // 代理选择器同时出现在账号列表和上层弹窗，点击最上层的同名选项。
+        let point=h.shapes.iter().rev().find_map(|s|match &s.shape{egui::Shape::Text(t)if t.galley.text()==label=>Some(t.visual_bounding_rect().center()),_=>None}).unwrap_or_else(||panic!("未找到邮箱控件：{label}"));
         frame(h,vec![egui::Event::PointerMoved(point)]);
         for pressed in [true,false]{frame(h,vec![egui::Event::PointerButton{pos:point,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()}]);}
     }

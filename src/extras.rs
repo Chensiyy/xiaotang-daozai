@@ -4512,7 +4512,7 @@ impl App {
                                 if i>0{ui.separator();}
                                 ui.label(egui::RichText::new(&email).size(13.0).color(settings_color(ctx,Color32::WHITE,Color32::from_rgb(30,34,41))));
                                 ui.label(egui::RichText::new(format!("{} · {}",provider.label(),status)).size(12.0).color(settings_color(ctx,Color32::from_gray(180),Color32::from_gray(75))));
-                                if provider == crate::mail::Provider::Gmail
+                                if provider != crate::mail::Provider::Microsoft
                                     && mail_connection_choice(ui, ("mail-account-connection", email.as_str()), &mut self.mail.accounts[i].use_windows_proxy)
                                 {
                                     changed = true;
@@ -4584,16 +4584,18 @@ impl App {
                             settings_control_row(ui,crate::tr!("邮箱", "Email"),56.0,|ui|{
                                 ui.add_sized([input_width,30.0],egui::TextEdit::singleline(&mut self.mail.form.email).vertical_align(egui::Align::Center).hint_text(crate::tr!("输入邮箱地址", "Enter email address")))
                             });
-                            let gmail = self.mail.form.provider == crate::mail::Provider::Gmail;
-                            if gmail {
-                                mail_connection_choice(ui, "mail-form-connection", &mut self.mail.form.use_windows_proxy);
-                            }
+                            mail_connection_choice(ui, "mail-form-connection", &mut self.mail.form.use_windows_proxy);
+                            settings_hint(ui,if self.mail.form.use_windows_proxy{
+                                crate::tr!("仅支持无需认证的手动 HTTP 代理。代理需允许连接 IMAP 端口，暂不支持 PAC 自动配置。","Requires a manual HTTP proxy that allows IMAP without authentication. PAC is unsupported.")
+                            }else{
+                                crate::tr!("收信需要 IMAP 加密连接（通常为 993 端口）。公司或校园网络可能限制访问。","Mail uses IMAP over TLS, usually on port 993. Your network may restrict IMAP.")
+                            });
                             let target = crate::mail::Account {
                                 custom: (self.mail.form.provider == crate::mail::Provider::Custom).then(|| self.mail.form.custom.clone()),
                                 email: self.mail.form.email.trim().to_owned(),
                                 provider: self.mail.form.provider,
                                 enabled: true,
-                                use_windows_proxy: gmail && self.mail.form.use_windows_proxy,
+                                use_windows_proxy: self.mail.form.use_windows_proxy,
                             };
                             let unsupported=target.requires_microsoft_oauth();
                             if unsupported{ui.add(egui::Label::new(crate::mail::Provider::Microsoft.hint()).wrap());}

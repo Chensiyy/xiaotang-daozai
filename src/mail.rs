@@ -164,7 +164,7 @@ pub struct CustomImap { pub host:String, pub port:u16, pub username:String }
 impl Default for CustomImap {fn default()->Self{Self{host:String::new(),port:993,username:String::new()}}}
 impl Account {
     fn uses_windows_proxy(&self) -> bool {
-        self.provider == Provider::Gmail && self.use_windows_proxy
+        self.provider != Provider::Microsoft && self.use_windows_proxy
     }
 
     pub(crate) fn requires_microsoft_oauth(&self)->bool {
@@ -234,7 +234,7 @@ pub fn decode_accounts(raw: &[u8]) -> Vec<Account> {
             Some(Account {
                 custom:a.get("custom").and_then(|c|Some(CustomImap{host:c.get("host")?.as_str()?.into(),port:u16::try_from(c.get("port")?.as_u64()?).ok()?,username:c.get("username").and_then(|u|u.as_str()).unwrap_or("").into()})),
                 provider,
-                use_windows_proxy: provider == Provider::Gmail && a.get("use_windows_proxy").and_then(|v| v.as_bool()).unwrap_or(false),
+                use_windows_proxy: provider != Provider::Microsoft && a.get(if provider==Provider::Gmail {"use_windows_proxy"}else{"imap_windows_proxy"}).and_then(|v| v.as_bool()).unwrap_or(false),
                 enabled: a.get("enabled").and_then(|e| e.as_bool()).unwrap_or(true),
                 email,
             })
@@ -247,7 +247,7 @@ pub fn encode_accounts(items: &[Account]) -> Vec<u8> {
         .iter()
         .map(|a| {
             let mut record = serde_json::json!({"email": a.email, "provider": a.provider.key(), "enabled": a.enabled,"custom":a.custom.as_ref().map(|c|serde_json::json!({"host":c.host,"port":c.port,"username":c.username}))});
-            if a.uses_windows_proxy() { record["use_windows_proxy"] = true.into(); }
+            if a.uses_windows_proxy() { record[if a.provider==Provider::Gmail {"use_windows_proxy"}else{"imap_windows_proxy"}] = true.into(); }
             record
         })
         .collect();
@@ -749,15 +749,11 @@ pub(crate) mod net {
             .min_protocol_version(Some(native_tls::Protocol::Tlsv12))
             .build()
             .map_err(|e| crate::tr!("TLS 初始化失败：{e}", "Could not initialize TLS: {e}";))?;
-        let tcp = if account.provider == super::Provider::Gmail {
-            super::mail_proxy::connect(&host, port, account.uses_windows_proxy())?
-        } else {
-            TcpStream::connect((host.as_str(), port)).map_err(|e| crate::tr!("无法连接 {host}：{e}", "Could not connect to {host}: {e}";))?
-        };
+        let tcp = super::mail_proxy::connect(&host, port, account.uses_windows_proxy())?;
         let timeout = Some(Duration::from_secs(20));
         let _ = tcp.set_read_timeout(timeout);
         let _ = tcp.set_write_timeout(timeout);
-        let mut stream = tls.connect(&host, tcp).map_err(|e| crate::tr!("TLS 握手失败：{e}", "TLS handshake failed: {e}";))?;
+        let mut stream = tls.connect(&host, tcp).map_err(|e| super::mail_proxy::tls_error(port,&e.to_string()))?;
 
         // 1) 读问候，直到 "* OK" / "* PREAUTH"
         let mut greeting = Vec::new();
@@ -819,7 +815,7 @@ pub(crate) mod net {
 
     pub fn login_error(e: imap::Error) -> String {
         match e {
-            imap::Error::No(_) | imap::Error::Bad(_) => crate::tr!("登录被拒绝，请检查用户名、授权码和管理员的 IMAP/认证策略（不支持 OAuth-only）", "Login was rejected. Check your username, app password, and your administrator's IMAP and authentication policy. OAuth-only accounts are unsupported.").into(),
+            imap::Error::No(_) | imap::Error::Bad(_) => crate::tr!("登录被拒绝，请确认已开启 IMAP，并核对用户名、授权码和管理员的认证策略", "Login was rejected. Check your username, app password, and your administrator's IMAP and authentication policy. OAuth-only accounts are unsupported.").into(),
             imap::Error::Io(_) => crate::tr!("登录时网络连接中断，请重试", "The network connection dropped during login. Try again.").into(),
             _ => crate::tr!("IMAP 登录失败，请核对服务器及认证方式", "IMAP login failed. Check the server and authentication method.").into(),
         }
@@ -1668,6 +1664,15 @@ Content-Type: multipart/alternative; boundary=\"b\"\r\n\r\n\
         let text = String::from_utf8(bytes).unwrap();
         assert!(!text.contains("password") && !text.contains("auth"));
         assert_eq!(decode_accounts(b"not json"), Vec::new());
+    }
+
+    #[test]
+    fn mail_proxy_explicit_selection_survives_restart_for_all_imap_accounts() {
+        for provider in Provider::ALL {
+            if provider == Provider::Microsoft {continue;}
+            let account=Account{email:"user@example.org".into(),provider,custom:None,enabled:true,use_windows_proxy:true};
+            assert_eq!(decode_accounts(&encode_accounts(std::slice::from_ref(&account))),vec![account]);
+        }
     }
 
     #[test]
