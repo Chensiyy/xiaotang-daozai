@@ -63,6 +63,7 @@ pub(crate) const HUD_TRACK_X: f32 = 48.0;
 pub(crate) const HUD_TRACK_W: f32 = 150.0;
 pub const BAR_W_MIN: f32 = 44.0; // 极简小条
 pub const BAR_H_MIN: f32 = 4.5;
+const CLICK_BAR: (f32, f32) = (92.0, 20.0);
 pub const FLARE: f32 = 17.6; // 顶部外翻肩宽
 pub const FLARE_H: f32 = 16.0; // 外翻收敛高度
 pub const RAD: f32 = 33.0; // 底部圆角
@@ -247,6 +248,7 @@ pub enum NotificationSound { Silent, System, Health }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
     Media(Transport),
+    OpenMusicPlayer(String),
     Open(PathBuf),
     ViewMessenger(Unread),
     #[cfg(windows)]
@@ -524,7 +526,7 @@ pub struct FrameOut {
     pub strip_hover_area: Option<Rect>,
     /// 光标停在原触发区的岛外部分时，由原生监视线程检测移动。
     pub watch_outside_hover: bool,
-    /// 极简细条只感应悬停，鼠标点击交给下面的应用。
+    /// 悬停展开的极简细条将鼠标点击交给下面的应用。
     pub click_through: bool,
     pub notice_hit: Option<Rect>,
     /// 当前可点击的通知范围（相对 `win` 左上角），供顶部任务栏遮挡判断。
@@ -944,7 +946,6 @@ pub struct App {
     pub(crate) visible_plugin_pins: Vec<usize>,
     #[cfg(feature="sdk-js")]
     pub(crate) pinned_entry_rects: Vec<(model::Dock, Rect)>,
-    #[cfg(feature="sdk-js")]
     pub(crate) lyric_control_rects: Vec<(model::Dock, Rect)>,
     #[cfg(feature="sdk-js")]
     pinned_return_page: Option<usize>,
@@ -1003,8 +1004,8 @@ pub struct App {
     touch_recent_until: f64,
     /// 全屏隐藏期间触摸点击唤出的期限：到期后重新回到全屏隐藏。
     touch_reveal_until: f64,
-    /// 触摸点在屏幕空白处抬起：下一帧立刻收起。
-    touch_dismiss_tap: Option<Pos2>,
+    /// 本帧确认的轻点位置，供封面命中和岛外点按收起共用。
+    touch_tap: Option<Pos2>,
     /// 这一次触摸把岛仔展开了（点击展开）。同一次触摸继续上滑不算收回。
     touch_opened_here: bool,
     /// 收起状态轻点岛仔后，等本帧界面先处理天气/系统性能等常驻图标点击；若界面没有展开岛仔，再展开页面管理中的第一个页面。
@@ -1307,7 +1308,6 @@ impl App {
             visible_plugin_pins: Vec::new(),
             #[cfg(feature="sdk-js")]
             pinned_entry_rects: Vec::new(),
-            #[cfg(feature="sdk-js")]
             lyric_control_rects: Vec::new(),
             #[cfg(feature="sdk-js")]
             pinned_return_page: None,
@@ -1345,7 +1345,7 @@ impl App {
             touch_hold_until: 0.0,
             touch_recent_until: 0.0,
             touch_reveal_until: 0.0,
-            touch_dismiss_tap: None,
+            touch_tap: None,
             touch_opened_here: false,
             touch_open_tap_pending: false,
             touch_open_time_pending: false,
@@ -2215,6 +2215,7 @@ impl App {
 
     pub(crate) fn expand_page(&mut self) {
         if !self.open && self.page==TIME_ISLAND_PAGE {self.time_island=Default::default();}
+        if !self.open && self.page==MAIL_PAGE {self.mail.manage.unread_only=true;}
         self.open=true;
         self.tune_opening();
         self.w.target=self.panel_width();self.h.target=self.expanded_height();
@@ -2301,7 +2302,7 @@ impl App {
         if self.open || (!time && !generic) {return;}
         if time {self.touch_open_time_here();} else {self.touch_open_here();}
         // 同一次点击若还捎带一个残留空白点击标记，不能让它当帧把刚展开的岛仔收回去。
-        self.touch_dismiss_tap=None;
+        self.touch_tap=None;
         let _=crate::touch::take_blank_tap();
     }
 
@@ -2321,6 +2322,7 @@ impl App {
 
     /// 点击岛仔显示区域展开、左右滑动切页、上滑收回；分别复用鼠标悬停展开、左右箭头翻页和原有的收起路径。
     fn touch_frame(&mut self,ctx:&egui::Context,env:&Env) {
+        self.touch_tap=None;
         if self.touch_pending.is_empty() {return;}
         if env.screen_locked {
             self.touch_pending.clear();
@@ -2350,7 +2352,7 @@ impl App {
                 self.touch_reveal_until=self.t+TOUCH_HOLD;
                 self.touch_open_here();
                 // 展开这一下不能因为同一次触摸的残留 Tap/空白点击标记而立刻收回。
-                self.touch_dismiss_tap=None;
+                self.touch_tap=None;
                 let _=crate::touch::take_blank_tap();
             }
             return;
@@ -2364,13 +2366,14 @@ impl App {
                 crate::touch::Gesture::Tap(x,y) => {
                     let at=Pos2::new(x,y);
                     if self.open {
-                        self.touch_dismiss_tap=Some(at);
+                        self.touch_tap=Some(at);
                         continue;
                     }
                     if !self.touch_island_at(at) || notice_guard {continue;}
                     if self.module_on(TIME_ISLAND_PAGE) && self.last_time_rect.contains(at) {
                         self.touch_open_time_pending=true;
                     } else {
+                        self.touch_tap=Some(at);
                         self.touch_open_tap_pending=true;
                     }
                     continue;
@@ -2768,6 +2771,7 @@ impl App {
         }
         self.page = page;
         if page==TIME_ISLAND_PAGE {self.time_island=Default::default();}
+        if page==MAIL_PAGE {self.mail.manage.unread_only=true;}
         if page==CALENDAR_PAGE {self.request_calendar_month(false);}
         self.page_to_offset = next_offset;
         self.page_t0 = self.t;
@@ -3182,6 +3186,9 @@ impl App {
 
     pub fn progress(&self) -> f32 {
         let (bw, bh) = self.base_size();
+        // 靠近细线时只放大点击目标，不提前显示面板内容。
+        if !self.open && self.settings.expand_on_click && self.effective_minimal()
+            && (if self.side() {self.w.pos} else {self.h.pos}) <= CLICK_BAR.1+0.5 {return 0.0;}
         // 左右停靠时面板沿水平方向从边缘滑出，用宽度衡量展开程度。
         if self.side() {return (self.w.pos - bw) / (self.page_width.pos - bw).max(1.0);}
         (self.h.pos - bh) / (self.page_height.pos - bh).max(1.0)
@@ -3368,6 +3375,11 @@ impl App {
         self.notice_width.target=notice_target;
         if self.compact_notices(){self.notice_width.step(dt);}else{self.notice_width.snap(0.0);self.notice_details=false;}
         self.update_media(env,&ctx);
+        #[cfg(windows)]
+        if self.music_launcher.take_open_failure(&self.media.source) {
+            self.say(crate::tr!("未能唤起当前播放器，请从任务栏或托盘打开", "Open the current player from the taskbar or system tray."));
+            self.toast_below=!self.open;
+        }
         let bell=self.notification_bell().is_some()&&!self.compact_notices();
         self.resident_power=(env.battery,env.charging);
         let mut layout=Layout::new(self.settings.show_battery&&env.battery.is_some(),self.quota_bar_indices().len(),self.media.is_music()&&!bell,self.pomo.running,bell,self.pet_enabled(),self.weather_pill().is_some());
@@ -3539,7 +3551,11 @@ impl App {
         let (offset,badge,notice)=self.bar_parts(win,island_rect);
         self.last_island = island_rect.translate(offset);
         let cx=win.center().x+offset.x;
-        let hit = if side {self.side_hit_rect(win,p_prev,self.page_height.pos).translate(offset)} else {orient(self.hit_rect(cx, top, p_prev))};
+        let strip=self.effective_minimal() && !self.follow.minimal()
+            && self.notice.is_none() && self.notification_bell().is_none() && !self.island_lyrics_active();
+        let click_strip=strip && self.settings.expand_on_click;
+        let hit = if click_strip && !self.open {self.last_island}
+            else if side {self.side_hit_rect(win,p_prev,self.page_height.pos).translate(offset)} else {orient(self.hit_rect(cx, top, p_prev))};
         self.last_hit=hit;
         let page_before=self.page;
         let previous_menu=self.shelf_menu_rect.take();
@@ -3547,9 +3563,7 @@ impl App {
         let inside = !env.fullscreen_hidden && env.cursor.is_some_and(|c| hit.contains(c) || over_bridge || previous_menu.is_some_and(|r|r.contains(c)));
         let can_keep_hover = !env.fullscreen_hidden && !env.screen_locked && self.position_drag.is_none();
         // 以静止细线为准，避免收起动画和悬停形变把感应区撑到标签栏以外。
-        let strip_hover_area = (can_keep_hover && self.settings.wide_minimal_hover
-            && !self.settings.expand_on_click && self.effective_minimal() && !self.follow.minimal()
-            && self.notice.is_none() && self.notification_bell().is_none() && !self.island_lyrics_active())
+        let strip_hover_area = (can_keep_hover && strip && (self.settings.wide_minimal_hover || self.settings.expand_on_click))
             .then(|| {
                 let (w,h)=self.base_size();
                 let margin=if side {Vec2::new(20.,42.)} else {Vec2::new(42.,20.)};
@@ -3731,16 +3745,14 @@ impl App {
         if opening_area_hovered && !page_hover && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.hover_lock = true;
         }
+        let page_hover = page_hover && (self.open || !env.cursor.is_some_and(|point|
+            self.lyric_control_rects.iter().any(|(edge,rect)|*edge==dock && rect.contains(point))));
+        self.lyric_control_rects.clear();
         #[cfg(feature="sdk-js")]
-        let page_hover = page_hover && (self.open
-            || (!env.cursor.is_some_and(|point| self.lyric_control_rects.iter().any(|(edge, rect)| *edge == dock && rect.contains(point)))
-                && (self.pinned_displays.is_empty()
-                    || !env.cursor.is_some_and(|point|self.pinned_entry_rects.iter().any(|(edge,rect)|*edge==dock && rect.contains(point))))));
+        let page_hover = page_hover && (self.open || self.pinned_displays.is_empty()
+            || !env.cursor.is_some_and(|point|self.pinned_entry_rects.iter().any(|(edge,rect)|*edge==dock && rect.contains(point))));
         #[cfg(feature="sdk-js")]
-        {
-            self.pinned_entry_rects.clear();
-            self.lyric_control_rects.clear();
-        }
+        self.pinned_entry_rects.clear();
         let was_open = self.open;
         let mut hotkey_closed = false;
         if env.office_hotkey_pressed && self.office_on() && can_keep_hover && !island_prompt_pending && !plugin_notice_detail {self.office_quick();}
@@ -3765,7 +3777,6 @@ impl App {
         }
         // 触摸展开后点屏幕空白处：立刻收起；没点空白处则仍由 touch_hold_until 定时收起。
         let blank_touch=crate::touch::take_blank_tap();
-        let dismiss_tap=self.touch_dismiss_tap.take();
         if self.open && !self.hold_open && !editing && (self.t<self.touch_hold_until || self.t<self.touch_recent_until || self.t<self.forced_open_until) {
             // 岛体、通知图标、翻页后保留的滚轮带都算岛的一部分，点在它们上面不算空白处。
             let over_chrome=|c:Pos2| hit.contains(c) || previous_menu.is_some_and(|r|r.contains(c))
@@ -3775,7 +3786,7 @@ impl App {
                 }) || self.notice_details_rect(notice).is_some_and(|r|r.contains(c))
                 || self.page_scroll_area.is_some_and(|r|r.contains(c));
             // 点在窗口透明边里的空白处：抬手时的触点不在岛体/通知上。
-            let outside_tap=dismiss_tap.is_some_and(|p|!over_chrome(p));
+            let outside_tap=self.touch_tap.is_some_and(|p|!over_chrome(p));
             // 点在窗口外的屏幕空白处：原生低层钩子在触摸会话内直接记录；同时保留指针离开的兜底路径。
             let hook_tap=blank_touch;
             if outside_tap || hook_tap {
@@ -3810,7 +3821,7 @@ impl App {
         if alpha<1.0 {ui.multiply_opacity(alpha);}
         let want = want && !hotkey_closed && !self.follow.minimal();
         let hover_delay=self.settings.expand_speed.hover_delay(self.effective_minimal() && !near_strip);
-        self.morph(want, hotkey_closed, hover_delay, env.t, dt);
+        self.morph(want, hotkey_closed, hover_delay, env.t, dt, click_strip && near_strip);
         #[cfg(feature="sdk-js")]
         if !self.open || env.screen_locked || env.fullscreen_hidden {
             if let Some(saved) = self.pinned_return_page.take() {
@@ -3987,6 +3998,12 @@ impl App {
             crate::christmas_desktop::paint_island(&painter, body, outline.as_deref(), radius);
         }
         let content_from=crate::skin_paint::shape_count(&ctx,layer);
+        if click_strip && minimal_pill {
+            if inside {ctx.set_cursor_icon(egui::CursorIcon::PointingHand);}
+            let opacity=smoothstep(BAR_H_MIN,CLICK_BAR.1,w.min(h));
+            let size=if side {Vec2::new(3.0,28.0)}else{Vec2::new(28.0,3.0)};
+            painter.rect_filled(Rect::from_center_size(panel.center(),size),1.5,paint::alpha(theme::WHITE,0.75*opacity));
+        }
 
         // 内容只随形体「揭开」：不缩放，按面板裁剪，到 55% 才开始淡入
         let reveal = if self.open { smoothstep(0.50, 0.97, p) } else { smoothstep(0.55, 0.92, p) };
@@ -4181,6 +4198,7 @@ impl App {
             Rect::from_center_size(Pos2::new(cx, top + (bh * SWELL.1 + 12.0) / 2.0), Vec2::new(bw * SWELL.0 + 24.0, bh * SWELL.1 + 12.0))
         };
         region=orient(region);
+        if click_strip && !self.open {region=panel;}
         if !self.open {self.nav_hold=None;}
         let nav_hold=self.nav_hold.map(|(_,at)|Rect::from_center_size(at,Vec2::splat((NAV_ARROW_HIT_RADIUS+4.0)*2.0)));
         if let Some(r)=nav_hold {region=region.union(r);}
@@ -4228,7 +4246,7 @@ impl App {
             shapes
         };
         // 常驻条两端的动画留白不能盖住相邻窗口按钮。
-        let resident_clip=(!side && !self.open && !minimal_strip && pc<=0.1 && lifted<0.001 && self.drag_stretch.pos.abs()<=0.001 && !self.drag_hot
+        let resident_clip=(!self.open && (click_strip || !side && !minimal_strip) && pc<=0.1 && lifted<0.001 && self.drag_stretch.pos.abs()<=0.001 && !self.drag_hot
             && self.w.settled(self.panel_width()) && self.h.settled(self.expanded_height()) && center_guide.is_none() && !message_light && self.shelf_menu_rect.is_none()).then(&outlines);
         let glass_region=(glass_skin && self.settings.glass_blur || env.opaque_surface)
             .then(||resident_clip.clone().unwrap_or_else(outlines));
@@ -4316,7 +4334,8 @@ impl App {
             repaint_after.min(Duration::from_millis(32))
         } else { repaint_after };
         cmds.append(&mut self.pending);
-        let next_hit=if side {self.side_hit_rect(win,self.progress(),self.page_height.pos).translate(offset)} else {orient(self.hit_rect(cx,top,self.progress()))};
+        let next_hit=if click_strip && !self.open {panel}
+            else if side {self.side_hit_rect(win,self.progress(),self.page_height.pos).translate(offset)} else {orient(self.hit_rect(cx,top,self.progress()))};
         #[cfg(feature="sdk-js")]
         if page_before!=self.page || !self.open || self.page<PAGE_NAMES.len()
             || self.status_values_blocked(env) {
@@ -4379,7 +4398,7 @@ impl App {
             page_scroll_area:self.page_scroll_area.or(canvas_scroll).map(rel),
             strip_hover_area:strip_hover_area.filter(|_|minimal_strip && !self.open).map(rel),
             watch_outside_hover:opening_area_hovered && !inside || self.open && (over_bridge || self.t<self.touch_hold_until || self.t<self.touch_recent_until),
-            click_through: minimal_strip && !self.open && self.position_drag.is_none(),
+            click_through: minimal_strip && !click_strip && !self.open && self.position_drag.is_none(),
             notice_hit:notice_shape.into_iter().chain(notice_details).chain(messenger_rect).chain(self.shelf_menu_rect).reduce(|a,b|a.union(b)).map(rel),
             top_bar_notice:top_bar_notice.into_iter().chain(notice_details.map(|r|r.intersect(ui.max_rect()))).filter(|r|r.is_positive()).reduce(|a,b|a.union(b)).map(rel),
             file_drop_zone,
@@ -5219,8 +5238,10 @@ impl App {
     }
 
     /// 悬停状态机：意图缓冲 → 弹簧展开 → 离开延迟 → 临界阻尼收起；全程可打断。
-    fn morph(&mut self, want: bool, close_now: bool, hover_delay: f64, t: f64, dt: f32) {
-        let (bw, bh) = self.base_size();
+    fn morph(&mut self, want: bool, close_now: bool, hover_delay: f64, t: f64, dt: f32, preview: bool) {
+        let (bw, bh) = if preview && !want {
+            if self.side() {(CLICK_BAR.1,CLICK_BAR.0)} else {CLICK_BAR}
+        } else {self.base_size()};
         if self.fullscreen_hidden || self.position_drag.is_some() {
             // 全屏期间清掉悬停意图，鼠标离开原区域后才重新接受悬停。
             self.open=false;
@@ -5325,6 +5346,23 @@ impl App {
         }
     }
 
+    pub(crate) fn music_cover_button(&mut self,c:&Card,x:f32,y:f32,size:f32,compact:bool,cmds:&mut Vec<Cmd>){
+        if !c.live || c.painter.opacity()<0.95 || self.media.browser_source()
+            || !crate::music_launcher::can_open(&self.media.source){return;}
+        // 来源参与按钮标识，按下后换了播放器就不把松手交给新窗口。
+        let hit=c.hit(x,y,size,size,("music-cover",compact,&self.media.source));
+        // 提示贴着岛的边缘显示，不遮住进度条。实际命中区仍是封面本身。
+        let anchor=Rect::from_x_y_ranges(hit.rect.x_range(),c.painter.clip_rect().y_range());
+        let hit=hit.with_new_rect(anchor)
+            .on_hover_text(crate::tr!("打开当前播放器", "Open current player"))
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if compact {self.lyric_control_rects.push((self.dock(),hit.interact_rect));}
+        if hit.clicked() || hit.enabled() && self.touch_tap.is_some_and(|at|hit.interact_rect.contains(at)) {
+            if compact {self.touch_consume_notice_click();}
+            cmds.push(Cmd::OpenMusicPlayer(self.media.source.clone()));
+        }
+    }
+
     // ---------------------------------------------------------------
     // 顶栏：电池 + 日期 + 时钟。药丸里的电池与时钟会「飞」到顶栏位置（共享元素过渡）。
     // ---------------------------------------------------------------
@@ -5349,6 +5387,9 @@ impl App {
             } else {
                 c.fill(left+12.0,center_y-10.0,20.0,20.0,5.0,theme::CARD);
                 paint::note(&c,left+22.0,center_y,13.0,theme::WHITE);
+            }
+            if !self.open && lyric_alpha>=0.997 && (self.notice.is_none() || self.compact_notices()) {
+                self.music_cover_button(&c,left+12.0,center_y-10.0,20.0,true,cmds);
             }
             let index=lyric.unwrap_or(0);
             let id=egui::Id::new("island-lyric-line");
