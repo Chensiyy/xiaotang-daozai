@@ -56,6 +56,7 @@ pub mod lyrics;
 mod lyrics_style;
 #[cfg(feature="sdk-js")]
 pub(crate) mod music_bar;
+pub(crate) mod meeting_link;
 pub mod mail;
 pub mod mail_format;
 mod mail_reader;

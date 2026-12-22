@@ -636,8 +636,14 @@ impl App {
                 (Some((next,_)),Some((previous,_)))=>crate::calendar::dedupe_key(next)==crate::calendar::dedupe_key(previous),
                 _=>old.source==a.source && old.title==a.title && old.unread==a.unread && (a.is_hud() || old.body==a.body),
             };
+            // 后到的来源没有入会链接时，沿用同一场会议已识别的链接。
+            let known_join=self.alerts.iter().chain(&self.notice).filter(|old|same_event(old))
+                .find_map(|old|old.meeting.as_ref()?.0.join.clone());
             if a.source!=AlertSource::Internal || a.title != "蓝牙设备" { self.alerts.retain(|old| !same_event(old)); }
-            if (a.source!=AlertSource::Internal || a.title != "蓝牙设备") && self.notice.as_ref().is_some_and(same_event) {
+            let same_notice=(a.source!=AlertSource::Internal || a.title != "蓝牙设备") && self.notice.as_ref().is_some_and(same_event);
+            let mut a=a;
+            if let (Some((meeting,_)),Some(link))=(&mut a.meeting,known_join) {meeting.join.get_or_insert(link);}
+            if same_notice {
                 self.notice = Some(a);
                 return;
             }
@@ -881,15 +887,31 @@ impl App {
             nc.seg((16.0,84.0),(344.0,84.0),0.6,Color32::from_gray(36));
             let date=format!("{}{}",if start.date_naive()==now.date_naive(){crate::tr!("今天 · ", "Today · ")}else{""},start.format(crate::tr!("%-m月%-d日", "%b %-d")));
             nc.centered_text(16.0,110.0,&date,11.0,W::Regular,secondary,H::Left);
-            let (dismiss,dc)=crate::paint::capsule(&nc,188.0,98.0,72.0,24.0,"meeting-dismiss",Color32::from_gray(32),Color32::from_gray(48));
-            dc.centered_text(224.0,110.0,crate::tr!("关闭", "Dismiss"),10.5,W::Semibold,theme::WHITE,H::Center);
+            // 有入会链接时，「加入」占主按钮，关闭和查看让到左侧。
+            let join=meeting.join.as_deref().and_then(|link|Some((link,crate::meeting_link::service(link)?)));
+            let join_label=join.map(|(_,service)|service.join_label());
+            let join_w=join_label.as_ref().map_or(0.0,|label|nc.text_w(label,10.5,W::Semibold)+24.0);
+            let (small_w,view_x)=if join.is_some(){(48.0,344.0-join_w-56.0)}else{(72.0,272.0)};
+            let dismiss_x=if join.is_some(){view_x-56.0}else{188.0};
+            if let (Some((link,_)),Some(label))=(join,&join_label) {
+                let (button,bc)=crate::paint::capsule(&nc,344.0-join_w,98.0,join_w,24.0,"meeting-join",crate::calendar_ui::JOIN_BLUE,crate::calendar_ui::JOIN_BLUE_HOVER);
+                bc.centered_text(344.0-join_w/2.0,110.0,label,10.5,W::Semibold,theme::WHITE,H::Center);
+                if button.clicked() {
+                    self.touch_consume_notice_click();
+                    self.notice=None;
+                    self.pending.push(Cmd::OpenUrl(link.to_owned()));
+                    return;
+                }
+            }
+            let (dismiss,dc)=crate::paint::capsule(&nc,dismiss_x,98.0,small_w,24.0,"meeting-dismiss",Color32::from_gray(32),Color32::from_gray(48));
+            dc.centered_text(dismiss_x+small_w/2.0,110.0,crate::tr!("关闭", "Dismiss"),10.5,W::Semibold,theme::WHITE,H::Center);
             if dismiss.on_hover_text(crate::tr!("关闭本次提醒，日程仍保留", "Dismiss this alert and keep the event")).clicked(){
                 self.touch_consume_notice_click();
                 self.notice=None;
                 return;
             }
-            let (button,bc)=crate::paint::capsule(&nc,272.0,98.0,72.0,24.0,"meeting-action",Color32::from_gray(42),Color32::from_gray(56));
-            bc.centered_text(308.0,110.0,crate::tr!("查看", "View"),10.5,W::Semibold,theme::WHITE,H::Center);
+            let (button,bc)=crate::paint::capsule(&nc,view_x,98.0,small_w,24.0,"meeting-action",Color32::from_gray(42),Color32::from_gray(56));
+            bc.centered_text(view_x+small_w/2.0,110.0,crate::tr!("查看", "View"),10.5,W::Semibold,theme::WHITE,H::Center);
             if button.clicked() {
                 self.touch_consume_notice_click();
                 self.notice=None;

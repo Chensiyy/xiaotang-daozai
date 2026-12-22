@@ -501,7 +501,7 @@ fn time_island_keeps_future_weather_and_overlapping_calendar_entries() {
     let start=chrono::Local.with_ymd_and_hms(2026,10,28,10,0,0).single().unwrap().timestamp();
     let hour=crate::weather::Hour{at:start,hour:10,code:Some(71),day:true,..Default::default()};
     h.app.weather.snapshot=Some(crate::weather::Snapshot{hourly:vec![hour],place:"杭州".into(),..Default::default()});
-    h.app.calendar.events=vec![crate::mail::Meeting{uid:"brief".into(),title:"选题会".into(),start:start-3600,end:Some(start+1200),all_day:false,at:String::new()}];
+    h.app.calendar.events=vec![crate::mail::Meeting{join:None,uid:"brief".into(),title:"选题会".into(),start:start-3600,end:Some(start+1200),all_day:false,at:String::new()}];
     h.app.show_page(crate::app::TIME_ISLAND_PAGE);
     h.hover(H::local(180.,70.),1.);
     h.click(H::local(72.,182.));
@@ -1316,11 +1316,11 @@ fn editing_local_calendar_clears_outdated_reminders() {
 fn meeting_notice_can_close_without_deleting_event_or_other_reminders(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();h.frame(vec![]);
-    let event=crate::mail::Meeting{all_day:false,title:"当前会议".into(),start:chrono::Local::now().timestamp()+600,end:None,at:String::new(),uid:"dismiss-current".into()};
+    let event=crate::mail::Meeting{join:None,all_day:false,title:"当前会议".into(),start:chrono::Local::now().timestamp()+600,end:None,at:String::new(),uid:"dismiss-current".into()};
     h.app.calendar.events.push(event.clone());
     h.app.mail.fired.insert(crate::calendar::dedupe_key(&event));
     h.app.meeting_alert(event,"飞书".into(),7);
-    h.app.meeting_alert(crate::mail::Meeting{all_day:false,title:"下一场会议".into(),start:chrono::Local::now().timestamp()+1200,end:None,at:String::new(),uid:"dismiss-next".into()},"钉钉".into(),7);
+    h.app.meeting_alert(crate::mail::Meeting{join:None,all_day:false,title:"下一场会议".into(),start:chrono::Local::now().timestamp()+1200,end:None,at:String::new(),uid:"dismiss-next".into()},"钉钉".into(),7);
     for _ in 0..45{h.frame(vec![]);}
     let page=h.app.page;
     let button=h.ctx.read_response(egui::Id::new(("card",true,"meeting-dismiss"))).expect("会议提醒必须有关闭按钮").rect;
@@ -1338,9 +1338,9 @@ fn calendar_hides_ended_events_and_keeps_all_day_out_of_featured_card() {
     let at=|hour|day.and_hms_opt(hour,0,0).unwrap().and_local_timezone(chrono::Local).earliest().unwrap().timestamp();
     h.app.calendar.view.day=day;h.app.calendar.view.month=crate::calendar::month_start(day);h.app.calendar.view.loaded=Some(h.app.calendar.view.month);
     h.app.calendar.view.events=vec![
-        crate::mail::Meeting{uid:"all-day".into(),title:"全天安排".into(),start:at(0),end:None,all_day:true,at:String::new()},
-        crate::mail::Meeting{uid:"past".into(),title:"过去的安排".into(),start:at(7),end:Some(at(8)),all_day:false,at:String::new()},
-        crate::mail::Meeting{uid:"future".into(),title:"下一场安排".into(),start:at(11),end:Some(at(12)),all_day:false,at:String::new()},
+        crate::mail::Meeting{join:None,uid:"all-day".into(),title:"全天安排".into(),start:at(0),end:None,all_day:true,at:String::new()},
+        crate::mail::Meeting{join:None,uid:"past".into(),title:"过去的安排".into(),start:at(7),end:Some(at(8)),all_day:false,at:String::new()},
+        crate::mail::Meeting{join:None,uid:"future".into(),title:"下一场安排".into(),start:at(11),end:Some(at(12)),all_day:false,at:String::new()},
     ];
     h.app.open_calendar(None);h.hover(H::local(300.0,40.0),1.0);
     let contains=|h:&H,text:&str|h.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(t) if t.galley.text()==text));
@@ -1405,7 +1405,7 @@ fn local_calendar_editor_makes_storage_scope_visible_with_connected_accounts() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
     let cfg=crate::calendar::Config{provider:crate::calendar::Provider::Feishu,username:"test".into(),href:None,server:None};
     crate::calendar::save_config(&cfg).unwrap();h.app.calendar=crate::app::CalendarState::load();
-    let remote=crate::mail::Meeting{all_day:false,title:"飞书会议".into(),start:chrono::Local::now().timestamp()+3600,end:None,at:String::new(),uid:"remote-event".into()};
+    let remote=crate::mail::Meeting{join:None,all_day:false,title:"飞书会议".into(),start:chrono::Local::now().timestamp()+3600,end:None,at:String::new(),uid:"remote-event".into()};
     h.app.calendar.events.push(remote.clone());
     h.app.open_calendar(None);h.hover(H::local(300.0,40.0),1.0);
     h.click(H::local(124.0,18.0));h.hover(H::local(300.0,40.0),0.3);
@@ -1590,7 +1590,7 @@ fn calendar_combines_platforms_and_settings_tabs_do_not_filter_events() {
     crate::calendar::save_config(&feishu).unwrap();crate::calendar::save_config(&ding).unwrap();
     h.app.calendar=crate::app::CalendarState::load();
     let day=chrono::Local::now().date_naive();
-    let event=|uid:&str|crate::mail::Meeting{all_day:false,end:None,title:uid.into(),start:chrono::Local::now().timestamp()+60,at:"18:00".into(),uid:uid.into()};
+    let event=|uid:&str|crate::mail::Meeting{join:None,all_day:false,end:None,title:uid.into(),start:chrono::Local::now().timestamp()+60,at:"18:00".into(),uid:uid.into()};
     for (cfg,uid) in [(&feishu,"飞书会议"),(&ding,"钉钉会议")] {
         h.app.calendar_event(crate::calendar::Event::Synced{config:cfg.clone(),events:vec![event(uid)],at:"17:00".into()});
     }
@@ -1735,9 +1735,9 @@ fn quality_late_calendar_response_does_not_restore_disconnected_account() {
 #[test]
 fn quality_distinct_reminders_are_queued_instead_of_overwritten() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
-    let meeting=crate::mail::Meeting{ all_day:false,title:"会议一".into(),start:chrono::Local::now().timestamp()+600,end:None,at:String::new(),uid:"one".into()};
+    let meeting=crate::mail::Meeting{join:None, all_day:false,title:"会议一".into(),start:chrono::Local::now().timestamp()+600,end:None,at:String::new(),uid:"one".into()};
     h.app.meeting_alert(meeting.clone(),"飞书".into(),7);
-    h.app.meeting_alert(crate::mail::Meeting{ all_day:false,title:"会议二".into(),uid:"two".into(),..meeting.clone()},"飞书".into(),7);
+    h.app.meeting_alert(crate::mail::Meeting{join:None, all_day:false,title:"会议二".into(),uid:"two".into(),..meeting.clone()},"飞书".into(),7);
     assert_eq!(h.app.alerts.len(),2,"同时到期的两场会议都需要提醒");
     h.app.meeting_alert(meeting,"飞书".into(),7);assert_eq!(h.app.alerts.len(),2,"同一会议重复更新应合并");
     h.app.alert("待办到时间了","任务一",4,true);h.app.alert("待办到时间了","任务二",4,true);
@@ -2146,7 +2146,7 @@ fn every_notice_opens_above_the_taskbar_even_while_lyrics_play() {
     let ppp=1.25;
     let bar=Bounds{top:1140,..bounds};
     let base=|source,title:&str,body:&str|Alert{source,title:title.into(),body:body.into(),page:5,at:0.0,duration:5.0,bluetooth:None,meeting:None,unread:None};
-    let meeting=crate::mail::Meeting{all_day:false,end:None,title:"产品评审".into(),start:chrono::Local::now().timestamp()+600,at:"10-31 15:00".into(),uid:"m".into()};
+    let meeting=crate::mail::Meeting{join:None,all_day:false,end:None,title:"产品评审".into(),start:chrono::Local::now().timestamp()+600,at:"10-31 15:00".into(),uid:"m".into()};
     let notices=[
         base(AlertSource::Internal,"系统音量","音量 60%"),base(AlertSource::Internal,"大写锁定","已开启"),
         base(AlertSource::Internal,"键盘输入语言","中文"),base(AlertSource::Internal,"网络连接","Wi-Fi · 已连接"),
@@ -8400,7 +8400,7 @@ fn calendar_notice_opens_the_calendar_instead_of_mail() {
     assert!(!crate::model::Settings::load().calendar_auto_sync,"自动同步选择应持久保存");
     let start=chrono::Local::now().timestamp()+600;
     h.app.calendar.config=Some(crate::calendar::Config{provider:crate::calendar::Provider::Feishu,username:"demo".into(),href:None,server:None});
-    h.app.calendar_event(crate::calendar::Event::Synced{config:h.app.calendar.config.clone().unwrap(),events:vec![crate::mail::Meeting{ all_day:false, end:None,title:"产品评审".into(),start,at:"10-31 15:00".into(),uid:"calendar-review".into()}],at:"10-31 14:50".into()});
+    h.app.calendar_event(crate::calendar::Event::Synced{config:h.app.calendar.config.clone().unwrap(),events:vec![crate::mail::Meeting{join:None, all_day:false, end:None,title:"产品评审".into(),start,at:"10-31 15:00".into(),uid:"calendar-review".into()}],at:"10-31 14:50".into()});
     for _ in 0..60 {h.frame(vec![]);}
     h.click_notice_badge();
     assert!(h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="查看")),"会议提醒按钮使用「查看」");
@@ -8420,7 +8420,7 @@ fn mail_meeting_notice_opens_its_calendar_day() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();
     h.app.mail.recent.push(crate::mail::Item {received_unix: None, account:"demo@example.com".into(),from:"项目组".into(),subject:"会议邀请".into(),html: String::new().into(), summary:String::new().into(),links:vec![],code:None,time:"14:50".into(),uid:9,
-        meeting:Some(crate::mail::Meeting{ all_day:false, end:None,title:"产品评审".into(),start:chrono::Local::now().timestamp()+600,at:"10-31 15:00".into(),uid:"mail-review".into()})});
+        meeting:Some(crate::mail::Meeting{join:None, all_day:false, end:None,title:"产品评审".into(),start:chrono::Local::now().timestamp()+600,at:"10-31 15:00".into(),uid:"mail-review".into()})});
     for _ in 0..60 {h.frame(vec![]);}
     h.click_text("查看");
     assert_eq!(h.app.page,7);
@@ -8436,7 +8436,7 @@ fn mail_meeting_notice_opens_its_calendar_day() {
 fn calendar_merges_matching_invites_and_preserves_each_source() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
     let start=chrono::Local::now().timestamp()+600;
-    let event=crate::mail::Meeting{ all_day:false, end:None,title:"产品评审".into(),start,at:String::new(),uid:"shared-review".into()};
+    let event=crate::mail::Meeting{join:None, all_day:false, end:None,title:"产品评审".into(),start,at:String::new(),uid:"shared-review".into()};
     h.app.calendar.events=vec![event.clone()];h.app.calendar.view.events=vec![event.clone()];
     for account in ["work@example.com","personal@example.com"] {
         h.app.mail.recent.push(crate::mail::Item {received_unix: None, account:account.into(),from:"项目组".into(),subject:"会议邀请".into(),html: String::new().into(), summary:String::new().into(),links:vec![],code:None,time:String::new(),uid:9,meeting:Some(event.clone())});
@@ -8458,7 +8458,7 @@ fn calendar_merges_matching_invites_and_preserves_each_source() {
 fn calendar_dates_are_readable_and_source_labels_do_not_take_a_second_line() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
     let day=chrono::NaiveDate::from_ymd_opt(2026,11,15).unwrap();
-    let event=crate::mail::Meeting{ all_day:false, end:None,title:"产品评审".into(),start:day.and_hms_opt(14,0,0).unwrap().and_local_timezone(chrono::Local).earliest().unwrap().timestamp(),at:"11-15 14:00".into(),uid:"readable-calendar".into()};
+    let event=crate::mail::Meeting{join:None, all_day:false, end:None,title:"产品评审".into(),start:day.and_hms_opt(14,0,0).unwrap().and_local_timezone(chrono::Local).earliest().unwrap().timestamp(),at:"11-15 14:00".into(),uid:"readable-calendar".into()};
     h.app.calendar.config=Some(crate::calendar::Config{provider:crate::calendar::Provider::Feishu,username:"demo".into(),href:None,server:None});
     h.app.calendar.view.events=vec![event.clone()];
     h.app.mail.recent.push(crate::mail::Item {received_unix: None, account:"work@example.com".into(),from:"项目组".into(),subject:"会议邀请".into(),html: String::new().into(), summary:String::new().into(),links:vec![],code:None,time:String::new(),uid:1,meeting:Some(event.clone())});
@@ -8503,7 +8503,7 @@ fn calendar_first_schedule_has_a_large_time_and_keeps_the_lower_list_scrollable(
     let day=chrono::NaiveDate::from_ymd_opt(2026,10,28).unwrap();
     let start=day.and_hms_opt(10,0,0).unwrap().and_local_timezone(chrono::Local).earliest().unwrap().timestamp();
     h.app.calendar.view.day=day;h.app.calendar.view.month=crate::calendar::month_start(day);h.app.calendar.view.loaded=Some(h.app.calendar.view.month);
-    h.app.calendar.view.events=(0..7).map(|i|crate::mail::Meeting{ all_day:false,title:format!("会议 {i}"),start:start+i*3600,end:Some(start+i*3600+2700),at:String::new(),uid:format!("layout-{i}")}).collect();
+    h.app.calendar.view.events=(0..7).map(|i|crate::mail::Meeting{join:None, all_day:false,title:format!("会议 {i}"),start:start+i*3600,end:Some(start+i*3600+2700),at:String::new(),uid:format!("layout-{i}")}).collect();
     h.app.open_calendar(None);h.hover(H::local(300.0,40.0),1.0);
     let text=|label:&str|h.shapes.iter().find_map(|s|match &s.shape{egui::Shape::Text(t) if t.galley.text()==label=>Some(t),_=>None}).unwrap();
     assert!(text("10:00").galley.job.sections[0].format.font_id.size>=23.0);
@@ -8530,7 +8530,7 @@ fn issue_quick_calendar_lists_and_opens_later_events() {
     let entry=|i:i64,title:&str| {
         let date=day+chrono::Duration::days(i);
         let start=date.and_hms_opt(10,0,0).unwrap().and_local_timezone(chrono::Local).earliest().unwrap().timestamp();
-        crate::local_calendar::Entry {event:crate::mail::Meeting {
+        crate::local_calendar::Entry {event:crate::mail::Meeting {join:None,
             uid:title.into(),title:title.into(),start,end:Some(start+3600),all_day:false,at:String::new(),
         },reminder:None}
     };
@@ -8568,7 +8568,7 @@ fn calendar_agenda_starts_today_and_lists_only_days_with_events() {
     let yesterday=today-days(1);
     let make_event=|date:chrono::NaiveDate,hour,title:&str,all_day|{
         let start=date.and_hms_opt(hour,0,0).unwrap().and_local_timezone(chrono::Local).earliest().unwrap().timestamp();
-        crate::mail::Meeting{uid:title.into(),title:title.into(),start,end:Some(start+if all_day{86400}else{3600}),all_day,at:String::new()}
+        crate::mail::Meeting{join:None,uid:title.into(),title:title.into(),start,end:Some(start+if all_day{86400}else{3600}),all_day,at:String::new()}
     };
     let mut overnight=make_event(yesterday,23,"跨夜日程",false);
     overnight.end=Some(overnight.start+7200);
@@ -8634,7 +8634,7 @@ fn calendar_month_navigation_and_today_select_the_right_day() {
 fn calendar_month_results_preserve_reminders_and_ignore_old_requests() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
     h.app.calendar.config=Some(crate::calendar::Config{provider:crate::calendar::Provider::Feishu,username:"demo".into(),href:None,server:None});
-    let upcoming=crate::mail::Meeting{ all_day:false, end:None,title:"明天会议".into(),start:chrono::Local::now().timestamp()+3600,at:String::new(),uid:"upcoming".into()};
+    let upcoming=crate::mail::Meeting{join:None, all_day:false, end:None,title:"明天会议".into(),start:chrono::Local::now().timestamp()+3600,at:String::new(),uid:"upcoming".into()};
     h.app.calendar.events=vec![upcoming.clone()];
     let month=chrono::NaiveDate::from_ymd_opt(2024,2,1).unwrap();
     h.app.select_calendar_day(month);
@@ -8692,13 +8692,13 @@ fn calendar_layout_gallery() {
         if ["agenda","agenda-list","dingtalk","wecom","mixed"].contains(&mode) {
             for (i,(hour,minute,title)) in [(14,30,"产品方案评审"),(16,0,"下一阶段的设计方案与开发排期对齐"),(17,0,"项目进度同步")].into_iter().enumerate(){
                 let at=day.and_hms_opt(hour,minute,0).unwrap().and_local_timezone(chrono::Local).earliest().unwrap();
-                h.app.calendar.view.events.push(crate::mail::Meeting{ all_day:false,end:Some(at.timestamp()+2700),title:title.into(),start:at.timestamp(),at:at.format("%m-%d %H:%M").to_string(),uid:format!("sample-{i}")});
+                h.app.calendar.view.events.push(crate::mail::Meeting{join:None, all_day:false,end:Some(at.timestamp()+2700),title:title.into(),start:at.timestamp(),at:at.format("%m-%d %H:%M").to_string(),uid:format!("sample-{i}")});
             }
-            for d in [4,9,12,18,20,25] {let date=chrono::NaiveDate::from_ymd_opt(2026,11,d).unwrap();h.app.calendar.view.events.push(crate::mail::Meeting{ all_day:false, end:None,title:"项目安排".into(),start:date.and_hms_opt(10,0,0).unwrap().and_local_timezone(chrono::Local).earliest().unwrap().timestamp(),at:String::new(),uid:format!("other-{d}")});}
+            for d in [4,9,12,18,20,25] {let date=chrono::NaiveDate::from_ymd_opt(2026,11,d).unwrap();h.app.calendar.view.events.push(crate::mail::Meeting{join:None, all_day:false, end:None,title:"项目安排".into(),start:date.and_hms_opt(10,0,0).unwrap().and_local_timezone(chrono::Local).earliest().unwrap().timestamp(),at:String::new(),uid:format!("other-{d}")});}
             for (i,(hour,title,account)) in [(15,"客户沟通：合同条款确认","work@example.com"),(16,"交付验收会议","team@example.com")].into_iter().enumerate(){
                 let at=day.and_hms_opt(hour,30,0).unwrap().and_local_timezone(chrono::Local).earliest().unwrap();
                 h.app.mail.recent.push(crate::mail::Item {received_unix: None, account:account.into(),from:"项目组".into(),subject:"会议邀请".into(),html: String::new().into(), summary:String::new().into(),links:vec![],code:None,time:String::new(),uid:i as u32,
-                    meeting:Some(crate::mail::Meeting{ all_day:false, end:None,title:title.into(),start:at.timestamp(),at:at.format("%m-%d %H:%M").to_string(),uid:format!("mail-{i}")})});
+                    meeting:Some(crate::mail::Meeting{join:None, all_day:false, end:None,title:title.into(),start:at.timestamp(),at:at.format("%m-%d %H:%M").to_string(),uid:format!("mail-{i}")})});
             }
             h.app.mail.recent.push(crate::mail::Item {received_unix: None, account:"work@example.com".into(),from:"项目组".into(),subject:"会议邀请".into(),html: String::new().into(), summary:String::new().into(),links:vec![],code:None,time:String::new(),uid:3,meeting:Some(h.app.calendar.view.events[1].clone())});
         }
@@ -8715,7 +8715,7 @@ fn calendar_layout_gallery() {
         }
         if mode=="mixed" {
             let start=day.and_hms_opt(9,0,0).unwrap().and_local_timezone(chrono::Local).earliest().unwrap().timestamp();
-            h.app.calendar.view.events.push(crate::mail::Meeting{all_day:false,title:"早上的会议".into(),start,end:Some(start+3600),at:String::new(),uid:"past".into()});
+            h.app.calendar.view.events.push(crate::mail::Meeting{join:None,all_day:false,title:"早上的会议".into(),start,end:Some(start+3600),at:String::new(),uid:"past".into()});
         }
         if mode.starts_with("local-editor"){h.app.open_calendar_editor(None);}
         if mode=="local-editor-time" {h.app.calendar.draft.as_mut().unwrap().start_time="09:13".into();}
@@ -8785,7 +8785,7 @@ fn calendar_reminder_fires_once_and_dedupes_with_mail() {
     h.app.settings.calendar_prompt = false;
     let start = chrono::Local::now().timestamp() + 600;
     let at = "10-30 10:00".to_string();
-    let meeting = |title: &str| crate::mail::Meeting { all_day:false, end:None, title: title.into(), start, at: at.clone(), uid: "evt-shared-1".into() };
+    let meeting = |title: &str| crate::mail::Meeting {join:None, all_day:false, end:None, title: title.into(), start, at: at.clone(), uid: "evt-shared-1".into() };
     // 邮件里先来一份，日历再来同一个 UID + DTSTART：只弹一次。
     h.app.mail_event(crate::mail::Event::Mail {
         item: crate::mail::Item {
@@ -9978,9 +9978,9 @@ fn ui_alignment_layout_gallery(){
             let kind=match kind{"headphones"=>crate::bt::DeviceKind::Headphones,"keyboard"=>crate::bt::DeviceKind::Keyboard,"mouse"=>crate::bt::DeviceKind::Mouse,"gamepad"=>crate::bt::DeviceKind::Gamepad,"phone"=>crate::bt::DeviceKind::Phone,"speaker"=>crate::bt::DeviceKind::Speaker,_=>crate::bt::DeviceKind::Other};
             h.app.bluetooth_alert(&crate::bt::Device{id:"preview".into(),name:"我的蓝牙设备 · 超长设备名称与连接状态".into(),battery:Some(100),kind,..Default::default()},true);
         }
-        match name{"volume"=>{h.app.volume_ui=Some((64,false));h.app.alert("系统音量","64%",0,false);},"caps"=>h.app.alert("大写锁定","已开启",0,false),"language"=>h.app.alert("键盘输入语言","中文（简体，中国）",0,false),"network"=>h.app.alert("网络连接","Wi-Fi · 网络已连接",0,false),"power"=>h.app.alert("电源已连接","当前电量 76%",0,false),"meeting"=>h.app.meeting_alert(crate::mail::Meeting{ all_day:false,title:"产品方案评审与下阶段开发排期确认".into(),start:chrono::Local::now().timestamp()+600,end:None,at:"11-01 10:00".into(),uid:"preview".into()},"邮件 · product-and-design-team@company-example.com".into(),5),_=>{}}
+        match name{"volume"=>{h.app.volume_ui=Some((64,false));h.app.alert("系统音量","64%",0,false);},"caps"=>h.app.alert("大写锁定","已开启",0,false),"language"=>h.app.alert("键盘输入语言","中文（简体，中国）",0,false),"network"=>h.app.alert("网络连接","Wi-Fi · 网络已连接",0,false),"power"=>h.app.alert("电源已连接","当前电量 76%",0,false),"meeting"=>h.app.meeting_alert(crate::mail::Meeting{join:None, all_day:false,title:"产品方案评审与下阶段开发排期确认".into(),start:chrono::Local::now().timestamp()+600,end:None,at:"11-01 10:00".into(),uid:"preview".into()},"邮件 · product-and-design-team@company-example.com".into(),5),_=>{}}
         if name=="meeting-dingtalk" || name=="meeting-wecom" {
-            h.app.meeting_alert(crate::mail::Meeting{all_day:false,title:"项目评审与下阶段安排".into(),start:chrono::Local::now().timestamp()+600,end:None,at:String::new(),uid:name.into()},if name=="meeting-dingtalk"{"钉钉"}else{"企业微信"}.into(),7);
+            h.app.meeting_alert(crate::mail::Meeting{join:None,all_day:false,title:"项目评审与下阶段安排".into(),start:chrono::Local::now().timestamp()+600,end:None,at:String::new(),uid:name.into()},if name=="meeting-dingtalk"{"钉钉"}else{"企业微信"}.into(),7);
         }
         if name=="lyrics"{h.app.show_lyrics=true;h.app.set_lyrics(&h.media.title,&h.media.artist,240.0,crate::lyrics::parse_lrc("[00:00]慢慢走过这段时光\n[01:00]愿每个认真生活的人都能找到属于自己的光\n[01:10]愿风带你去远方"));}
         if name=="mail-detail"{h.app.mail.open_uid=Some(("product-team@example.com".into(),0));}
@@ -10013,7 +10013,7 @@ fn meeting_notice_prioritizes_the_start_time_and_keeps_actions_aligned(){
     for ppp in [1.0,1.25,1.5,2.0]{
         let mut h=H::new();h.ctx.set_pixels_per_point(ppp);h.app.settings.pet=false;
         let start=chrono::Local::now()+chrono::Duration::minutes(10);
-        h.app.meeting_alert(crate::mail::Meeting{ all_day:false,title:"产品评审".into(),start:start.timestamp(),end:None,at:start.format("%m-%d %H:%M").to_string(),uid:"meeting-layout".into()},"邮件 · product-and-design-team@company-example.com".into(),7);
+        h.app.meeting_alert(crate::mail::Meeting{join:None, all_day:false,title:"产品评审".into(),start:start.timestamp(),end:None,at:start.format("%m-%d %H:%M").to_string(),uid:"meeting-layout".into()},"邮件 · product-and-design-team@company-example.com".into(),7);
         for _ in 0..90{h.frame(vec![]);}
         h.click_notice_badge();
         assert!(!h.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().starts_with("邮件 · "))),"软件名称仅用于识别图标，不占用提醒正文");
@@ -10037,7 +10037,7 @@ fn meeting_long_titles_scroll_to_the_end_while_short_titles_stay_still(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     for title in ["简短评审","产品设计方案评审及下一阶段开发排期与交付验收安排确认"]{
         let mut h=H::new();h.app.settings.pet=false;
-        h.app.meeting_alert(crate::mail::Meeting{ all_day:false,title:title.into(),start:chrono::Local::now().timestamp()+600,end:None,at:String::new(),uid:title.into()},"飞书".into(),7);
+        h.app.meeting_alert(crate::mail::Meeting{join:None, all_day:false,title:title.into(),start:chrono::Local::now().timestamp()+600,end:None,at:String::new(),uid:title.into()},"飞书".into(),7);
         for _ in 0..45{h.frame(vec![]);}
         let title_shape=|h:&H|h.shapes.iter().find_map(|s|match &s.shape{egui::Shape::Text(t) if t.galley.text()==title=>Some((t.pos.x,t.visual_bounding_rect(),s.clip_rect)),_=>None}).expect("标题应保留完整内容，不应提前省略");
         let initial=title_shape(&h);let height=h.hit.height();
@@ -10063,7 +10063,7 @@ fn calendar_notice_overrides_island_lyrics_and_restores_the_current_line(){
     h.app.set_lyrics("Track","Artist",180.0,crate::lyrics::parse_lrc("[00:00]首句歌词\n[00:20]后续歌词"));
     for _ in 0..60{h.frame(vec![]);}
     assert!(h.app.compact_notices());
-    h.app.meeting_alert(crate::mail::Meeting{ all_day:false,title:"优先会议".into(),start:chrono::Local::now().timestamp()+600,end:None,at:String::new(),uid:"priority".into()},"飞书".into(),7);
+    h.app.meeting_alert(crate::mail::Meeting{join:None, all_day:false,title:"优先会议".into(),start:chrono::Local::now().timestamp()+600,end:None,at:String::new(),uid:"priority".into()},"飞书".into(),7);
     for _ in 0..90{h.frame(vec![]);}
     assert!(!h.app.compact_notices(),"日程提醒不应缩成歌词旁的小图标");
     assert!(h.hit.height()>130.0,"应直接展示完整 A 版提醒");
@@ -10540,7 +10540,7 @@ fn calendar_overnight_appears_on_both_days_but_not_after_end() {
     let first=chrono::NaiveDate::from_ymd_opt(2026,11,3).unwrap();
     h.app.calendar.view.loaded=Some(crate::calendar::month_start(first));
     let start=first.and_hms_opt(23,30,0).unwrap().and_local_timezone(chrono::Local).earliest().unwrap().timestamp();
-    h.app.calendar.view.events.push(crate::mail::Meeting{ all_day:false,title:"跨夜".into(),start,end:Some(start+3600),at:String::new(),uid:"overnight".into()});
+    h.app.calendar.view.events.push(crate::mail::Meeting{join:None, all_day:false,title:"跨夜".into(),start,end:Some(start+3600),at:String::new(),uid:"overnight".into()});
     assert_eq!(h.app.calendar_entries(first).len(),1);
     assert_eq!(h.app.calendar_entries(first.succ_opt().unwrap()).len(),1);
     assert_eq!(h.app.calendar_entries(first+chrono::Duration::days(2)).len(),0);
@@ -10551,7 +10551,7 @@ fn calendar_month_refresh_removes_cancelled_cached_event() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
     let day=chrono::NaiveDate::from_ymd_opt(2026,11,3).unwrap();
     let start=day.and_hms_opt(16,0,0).unwrap().and_local_timezone(chrono::Local).earliest().unwrap().timestamp();
-    h.app.calendar.events.push(crate::mail::Meeting{all_day:false,title:"已取消".into(),start,end:None,at:String::new(),uid:"removed".into()});
+    h.app.calendar.events.push(crate::mail::Meeting{join:None,all_day:false,title:"已取消".into(),start,end:None,at:String::new(),uid:"removed".into()});
     h.app.calendar.view.loaded=Some(crate::calendar::month_start(day));
     h.app.calendar.view.events.clear();
     assert!(h.app.calendar_entries(day).is_empty(),"月份同步后不能让提醒缓存恢复已取消日程");
@@ -10561,7 +10561,7 @@ fn calendar_month_refresh_removes_cancelled_cached_event() {
 fn ignored_mail_event_hides_stops_reminders_persists_and_restores() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
     let now=chrono::Local::now();let day=now.date_naive();
-    let meeting=crate::mail::Meeting{all_day:false,title:"测试邀请".into(),start:now.timestamp()+600,end:None,at:String::new(),uid:"ignore-me".into()};
+    let meeting=crate::mail::Meeting{join:None,all_day:false,title:"测试邀请".into(),start:now.timestamp()+600,end:None,at:String::new(),uid:"ignore-me".into()};
     h.app.mail.recent.push(crate::mail::Item {received_unix: None, account:"test@qq.com".into(),from:"测试".into(),subject:"邀请".into(),time:String::new(),code:None,html: String::new().into(), summary:String::new().into(),links:vec![],meeting:Some(meeting.clone()),uid:99});
     h.app.toggle_mail_event(&meeting);
     assert!(h.app.calendar_entries(day).is_empty());
@@ -12738,7 +12738,7 @@ fn messenger_notice_status_gallery(){
                 11=>h.app.alert("电量偏低","剩余 15% · 请连接电源",5,false),
                 12=>{
                     let start=chrono::Local::now()+chrono::Duration::minutes(10);
-                    h.app.meeting_alert(crate::mail::Meeting{all_day:false,title:"团队会议".into(),start:start.timestamp(),end:None,at:start.format("%m-%d %H:%M").to_string(),uid:"preview".into()},"本机日程".into(),7);
+                    h.app.meeting_alert(crate::mail::Meeting{join:None,all_day:false,title:"团队会议".into(),start:start.timestamp(),end:None,at:start.format("%m-%d %H:%M").to_string(),uid:"preview".into()},"本机日程".into(),7);
                 },
                 13=>h.app.alert("喝水时间到了","休息一下，喝 250 ml 水吧",2,false),
                 14=>h.app.alert("待办到时间了","整理本周资料",4,false),
@@ -13339,13 +13339,13 @@ fn wheel_short_lists_turn_pages(){
     let start=day.and_hms_opt(10,0,0).unwrap().and_local_timezone(chrono::Local).earliest().unwrap().timestamp();
     h.app.calendar.view.day=day;h.app.calendar.view.month=crate::calendar::month_start(day);h.app.calendar.view.loaded=Some(h.app.calendar.view.month);
     for (count,ended,all_day) in [(0,false,false),(1,false,false),(5,false,false),(8,true,false),(4,false,true)]{
-        h.app.calendar.view.events=(0..count).map(|i|crate::mail::Meeting{all_day,title:format!("日程 {i}"),start:if ended{start-7200}else{start+i*60},end:Some(if ended{start-3600}else{start+3600}),at:String::new(),uid:format!("wheel-{i}")}).collect();
+        h.app.calendar.view.events=(0..count).map(|i|crate::mail::Meeting{join:None,all_day,title:format!("日程 {i}"),start:if ended{start-7200}else{start+i*60},end:Some(if ended{start-3600}else{start+3600}),at:String::new(),uid:format!("wheel-{i}")}).collect();
         for (delta,page) in [(-40.0,8),(40.0,6)]{
             h.app.show_page(7);h.hover(H::local(300.0,160.0),0.5);h.wheel(delta);
             assert_eq!(h.app.page,page,"日历可见列表未溢出应翻页，条数 {count}");
         }
     }
-    h.app.calendar.view.events=(0..6).map(|i|crate::mail::Meeting{all_day:false,title:format!("日程 {i}"),start:start+i*60,end:Some(start+3600),at:String::new(),uid:format!("wheel-long-{i}")}).collect();
+    h.app.calendar.view.events=(0..6).map(|i|crate::mail::Meeting{join:None,all_day:false,title:format!("日程 {i}"),start:start+i*60,end:Some(start+3600),at:String::new(),uid:format!("wheel-long-{i}")}).collect();
     h.app.show_page(7);
     for (delta,first) in [(40.0,0),(-40.0,1),(-40.0,1),(40.0,0),(40.0,0)]{
         h.hover(H::local(300.0,160.0),0.5);h.wheel(delta);

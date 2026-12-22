@@ -15,6 +15,10 @@ fn short_weekday(day: NaiveDate) -> &'static str {
     labels[day.weekday().num_days_from_monday() as usize]
 }
 
+/// 入会按钮的强调色，白字对比度高于 4.5:1。
+pub(crate) const JOIN_BLUE:Color32=Color32::from_rgb(10,96,214);
+pub(crate) const JOIN_BLUE_HOVER:Color32=Color32::from_rgb(28,112,230);
+
 pub(crate) struct State {
     pub month: NaiveDate,
     pub day: NaiveDate,
@@ -82,7 +86,7 @@ pub(crate) fn marker_colors(sources:&[Source<'_>])->Vec<Color32> {
     colors
 }
 
-pub(crate) struct Entry<'a> {pub event:&'a mail::Meeting,pub sources:Vec<Source<'a>>}
+pub(crate) struct Entry<'a> {pub event:&'a mail::Meeting,pub sources:Vec<Source<'a>>,pub join:Option<&'a str>}
 fn merge_entries<'a>(items: impl IntoIterator<Item=(&'a mail::Meeting, Source<'a>)>) -> Vec<Entry<'a>> {
     let mut events:Vec<Entry<'_>>=vec![];
     let mut seen=HashMap::<String,usize>::new();
@@ -91,7 +95,9 @@ fn merge_entries<'a>(items: impl IntoIterator<Item=(&'a mail::Meeting, Source<'a
         if let Some(&index)=seen.get(&key) {
             let entry=&mut events[index];
             if !entry.sources.contains(&source){entry.sources.push(source);}
-        }else{seen.insert(key,events.len());events.push(Entry{event,sources:vec![source]});}
+            // 同一场会议可能只有一个来源带入会链接。
+            entry.join=entry.join.or(event.join.as_deref());
+        }else{seen.insert(key,events.len());events.push(Entry{event,sources:vec![source],join:event.join.as_deref()});}
     }
     events.sort_by(|a,b|(!a.event.all_day,a.event.start,&a.event.title,&a.event.uid).cmp(&(!b.event.all_day,b.event.start,&b.event.title,&b.event.uid)));
     events
@@ -177,9 +183,9 @@ mod tests {
     use super::*;
     #[test]
     fn featured_calendar_excludes_ended_and_all_day_events() {
-        let make=|uid:&str,start,end,all_day|mail::Meeting{uid:uid.into(),title:uid.into(),start,end:Some(end),all_day,at:String::new()};
+        let make=|uid:&str,start,end,all_day|mail::Meeting{join:None,uid:uid.into(),title:uid.into(),start,end:Some(end),all_day,at:String::new()};
         let events=[make("全天",0,86400,true),make("已结束",10,20,false),make("下一场",200,300,false),make("进行中",80,150,false)];
-        let entries:Vec<_>=events.iter().map(|event|Entry{event,sources:vec![Source::Local]}).collect();
+        let entries:Vec<_>=events.iter().map(|event|Entry{event,sources:vec![Source::Local],join:None}).collect();
         assert_eq!(featured_index(&entries,None,100),Some(3));
         assert_eq!(featured_index(&entries,None,160),Some(2));
         assert_eq!(featured_index(&entries,Some(entry_key(&events[0]).as_str()),160),Some(2));
@@ -516,7 +522,7 @@ impl App {
             c.centered_text(248.0,44.0,&crate::tr!("{sign} 已结束 {ended_count}", "{sign} Ended {ended_count}"; sign=if show_ended{"-"}else{"+"}),8.0,W::Regular,muted,H::Left);
             if c.hit(242.0,34.0,76.0,18.0,"calendar-toggle-ended").clicked(){toggle_ended=true;}
         }
-        let mut clicked=None;let mut ignored=None;let mut edit_local=None;
+        let mut clicked=None;let mut ignored=None;let mut edit_local=None;let mut join_link=None;
         let featured=featured_index.and_then(|i|events.get(i)).into_iter().map(|entry|(day,entry,true));
         let remaining=events.iter().enumerate().filter(|(index,_)|Some(*index)!=featured_index).map(|(_,entry)|(day,entry,false))
             .chain(upcoming.iter().map(|(date,entry)|(*date,entry,false))).skip(first).take(DAY_ROWS);
@@ -538,6 +544,16 @@ impl App {
                 if let Some(end)=event.end.and_then(|end|chrono::DateTime::from_timestamp(end,0)).map(|end|end.with_timezone(&chrono::Local)) {
                     let label=if event.all_day {crate::tr!("截至 {date}", "Through {date}"; date=(end-chrono::Duration::seconds(1)).format(crate::tr!("%m-%d", "%b %-d")))}else{crate::tr!("{date} 结束", "Ends {date}"; date=end.format(if end.date_naive()==day{"%H:%M"}else{crate::tr!("%m-%d %H:%M", "%b %-d %H:%M")}))};
                     c.centered_text(168.0,110.0,&label,8.4,W::Regular,muted,H::Left);
+                }
+                if let Some((link,service)) = entry.join.filter(|_|!ended).and_then(|link|Some((link,crate::meeting_link::service(link)?))) {
+                    // 开始前 15 分钟起用强调色，更早时保持安静。
+                    let soon=event.start-now<=15*60;
+                    let label=service.join_label();
+                    let width=c.text_w(&label,8.4,W::Semibold)+16.0;
+                    let (join,bc)=paint::capsule(c,376.0-width,102.0,width,16.0,"calendar-join",
+                        if soon{JOIN_BLUE}else{theme::BTN},if soon{JOIN_BLUE_HOVER}else{theme::BTN_HOVER});
+                    bc.centered_text(376.0-width/2.0,110.0,&label,8.4,W::Semibold,theme::WHITE,H::Center);
+                    if join.clicked(){join_link=Some(link.to_owned());}
                 }
                 c.seg((167.0,121.0),(376.0,121.0),0.6,Color32::from_gray(39));
             }else{
@@ -582,6 +598,7 @@ impl App {
             }
             self.calendar.view.focus=Some(key);
         }
+        if let Some(url)=join_link{self.pending.push(crate::app::Cmd::OpenUrl(url));}
         if let Some(uid)=edit_local{self.open_calendar_editor(Some(&uid));}
         if add_local{self.open_calendar_editor(None);}
         if let Some(event)=ignored{self.toggle_mail_event(&event);}

@@ -232,7 +232,7 @@ impl App {
         };
         let lyrics_button=song.then(||{
             let (response,card)=btn(74.0,26.0,"m-lyr",true,#[cfg(all(windows, feature = "sdk-material"))] ControlRole::Lyric);
-            card.text(74.0,y+5.0,crate::tr!("词", "Lyrics"),14.0,W::Semibold,if self.show_lyrics {theme::WHITE}else{theme::GRAY},H::Center);
+            card.text(74.0,y+5.0,crate::tr!("歌词", "Lyrics"),11.0,W::Semibold,if self.show_lyrics {theme::WHITE}else{theme::GRAY},H::Center);
             response
         });
         let (previous,previous_card)=btn(162.0,30.0,"m-prev",true,#[cfg(all(windows, feature = "sdk-material"))] ControlRole::Prev);
