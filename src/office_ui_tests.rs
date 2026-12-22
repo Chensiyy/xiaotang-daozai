@@ -368,6 +368,29 @@ fn guard_hides_active_queued_and_reopened_messages() {
 }
 
 #[test]
+fn guard_recap_hides_existing_notifications_when_preview_is_disabled() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = office();
+    h.app.settings.read_notifications = true;
+    h.app.settings.notification_preview = true;
+    h.app.office_toggle_protection();
+    h.frame(vec![]);
+    h.app.receive_notification("测试应用".into(), "external.test".into(), "报价草稿".into());
+    assert!(h.app.office.missed.iter().any(|m| m.body.contains("报价草稿")));
+    h.app.settings.notification_preview = false;
+    h.app.office_toggle_protection();
+    h.app.office_open(View::Recap);
+    h.app.hold_open = true;
+    settle(&mut h);
+    assert!(shown(&h, "测试应用"));
+    assert!(!shown(&h, "报价草稿") && shown(&h, "内容已隐藏"));
+    assert!(h.app.office.missed.iter().all(|m| !m.body.contains("报价草稿")), "悬停提示也不能保留原文");
+    h.app.settings.notification_preview = true;
+    h.frame(vec![]);
+    assert!(!shown(&h, "报价草稿"), "重新开启预览不能恢复旧通知");
+}
+
+#[test]
 fn guard_holds_private_alerts_and_hands_them_back() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut h = office();
@@ -381,6 +404,7 @@ fn guard_holds_private_alerts_and_hands_them_back() {
     assert_eq!(h.app.office.missed.len(), 2);
     assert!(h.app.alerts.iter().all(|alert| alert.meeting.is_some()) && h.app.alerts.len() == 1, "会议提醒照常出现");
     assert!(!h.app.history.iter().any(|alert| alert.body.contains("482913")));
+    assert!(!h.app.office.missed.iter().any(|m| m.body.contains("482913")), "回顾不能保留原始验证码");
     assert_eq!(h.app.settings.exclude_from_capture, saved, "不改动用户自己的截屏隐藏设置");
     h.app.alerts.clear();
     h.app.office_toggle_protection();
@@ -392,7 +416,7 @@ fn guard_holds_private_alerts_and_hands_them_back() {
     h.app.office_open(View::Recap);
     h.app.hold_open = true;
     settle(&mut h);
-    assert!(shown(&h, "合同修改稿"));
+    assert!(shown(&h, "合同修改稿") && !shown(&h, "482913"));
     shot(&mut h, "recap", "09:41");
     h.click_text("都看过了");
     assert!(h.app.office.missed.is_empty() && h.app.office.view.is_none());

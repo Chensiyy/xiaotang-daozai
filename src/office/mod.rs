@@ -59,7 +59,7 @@ pub(crate) enum View { Wrap, Recap }
 pub(crate) enum Tab { #[default] Today, Tasks, Calendar, Shelf, Clips }
 
 #[derive(Clone, Debug)]
-pub(crate) struct Missed { pub title: String, pub body: String, pub at: String }
+pub(crate) struct Missed { pub title: String, pub body: String, pub at: String, external_preview: bool }
 
 #[derive(Clone, Debug, PartialEq)]
 enum Action { New, Todo(usize), Event(Meeting), Clip(String), Mail(String, u32) }
@@ -105,7 +105,13 @@ fn private_message(alert: &Alert) -> bool {
 impl State {
     fn hold(&mut self, alert: &Alert) -> bool {
         if !private_message(alert) { return false; }
-        self.missed.insert(0, Missed { title: alert.display_title().to_owned(), body: alert.display_body().into_owned(), at: chrono::Local::now().format("%H:%M").to_string() });
+        let body = if matches!(alert.source, AlertSource::MailCode(..)) {
+            crate::tr!("收到验证码邮件，请前往邮箱查看", "Verification email received. Check your inbox.").into()
+        } else { alert.display_body().into_owned() };
+        self.missed.insert(0, Missed {
+            title: alert.display_title().to_owned(), body, at: chrono::Local::now().format("%H:%M").to_string(),
+            external_preview: matches!(alert.source, AlertSource::External(_)),
+        });
         self.missed.truncate(MAX_MISSED);
         true
     }
@@ -248,6 +254,13 @@ impl App {
             // 淡出的浮层是同一条提醒的副本，不重复计入回顾。
             self.hud_notice.take_if(|a| private_message(a));
             self.alerts.retain(|a| !self.office.hold(a));
+        }
+        if !self.settings.notification_preview || !self.settings.read_notifications {
+            // 同时清掉回顾行和悬停提示共用的正文，重新开启预览也不还原旧消息。
+            for missed in self.office.missed.iter_mut().filter(|m| m.external_preview) {
+                missed.body = crate::tr!("收到新通知 · 内容已隐藏", "New notification · Preview hidden").into();
+                missed.external_preview = false;
+            }
         }
         if protecting != self.office.was_protecting {
             self.office.was_protecting = protecting;
