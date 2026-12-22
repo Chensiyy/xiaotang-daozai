@@ -311,9 +311,7 @@ fn workbench_restarting_protection_rejects_old_call_updates() {
     let current = h.app.office.call.clone();
     h.app.settings.office_auto_protect = false;
     h.app.sync_office_watch(&h.ctx);
-    current.store(true, std::sync::atomic::Ordering::Relaxed);
-    old.store(false, std::sync::atomic::Ordering::Relaxed);
-    assert!(current.load(std::sync::atomic::Ordering::Relaxed));
+    assert!(!std::sync::Arc::ptr_eq(&old, &current), "前一轮监听仍能回写当前通话状态");
 }
 
 #[test]
@@ -337,6 +335,36 @@ fn workbench_wrap_skips_disabled_and_future_tasks() {
         assert_eq!(shown(&h, "今天的任务"), enabled);
         assert!(!shown(&h, "下周的任务"));
     }
+}
+
+#[test]
+fn guard_hides_active_queued_and_reopened_messages() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = office();
+    // 清掉样例待办的到期提醒，确保第一封邮件确实已显示在浮层。
+    h.app.alerts.clear();
+    h.app.notice = None;
+    h.app.hud_notice = None;
+    h.app.new_mail_alert("已显示的私信".into());
+    h.frame(vec![]);
+    assert_eq!(h.app.notice.as_ref().unwrap().body, "已显示的私信");
+    assert_eq!(h.app.hud_notice.as_ref().unwrap().body, "已显示的私信");
+    h.app.new_mail_alert("排队的私信".into());
+    h.app.meeting_alert(event("团队例会", TODAY, "10:20", "11:00", None).event, "本机日程".into(), CALENDAR_PAGE);
+    h.app.office_toggle_protection();
+    h.frame(vec![]);
+    assert_eq!(h.app.office.missed.len(), 2);
+    let visible: Vec<_> = h.app.notice.iter().chain(&h.app.hud_notice).chain(&h.app.alerts).collect();
+    assert!(visible.iter().all(|a| !a.body.contains("私信") && a.title != "新邮件"), "{visible:?}");
+    assert!(visible.iter().any(|a| a.meeting.is_some()), "{visible:?}");
+    h.app.office_open(View::Recap);
+    h.app.hold_open = true;
+    settle(&mut h);
+    assert!(!shown(&h, "私信"));
+    h.app.office_toggle_protection();
+    h.app.office_open(View::Recap);
+    settle(&mut h);
+    assert!(shown(&h, "已显示的私信") && shown(&h, "排队的私信"));
 }
 
 #[test]

@@ -6,7 +6,7 @@ mod tabs;
 
 use crate::app::{App, Cmd, Env, CALENDAR_PAGE, MAIL_PAGE, OFFICE_PAGE, SHELF_PAGE, TODO_PAGE};
 use crate::calendar_ui::{calendar_now, calendar_today, has_ended, JOIN_BLUE, JOIN_BLUE_HOVER};
-use crate::extras::AlertSource;
+use crate::extras::{Alert, AlertSource};
 use crate::mail::Meeting;
 use crate::model::TodoItem;
 use crate::paint::{self, Card, H};
@@ -96,6 +96,19 @@ pub(crate) struct State {
     /// 已交给系统注册的快捷键，变化时才重新注册。
     hotkey: Option<String>,
     pub hotkey_error: bool,
+}
+
+fn private_message(alert: &Alert) -> bool {
+    alert.meeting.is_none() && (alert.source != AlertSource::Internal || alert.title == "新邮件")
+}
+
+impl State {
+    fn hold(&mut self, alert: &Alert) -> bool {
+        if !private_message(alert) { return false; }
+        self.missed.insert(0, Missed { title: alert.display_title().to_owned(), body: alert.display_body().into_owned(), at: chrono::Local::now().format("%H:%M").to_string() });
+        self.missed.truncate(MAX_MISSED);
+        true
+    }
 }
 
 fn due_by(item: &TodoItem, today: &str) -> bool {
@@ -230,6 +243,12 @@ impl App {
         }
         if !self.office.call.load(Relaxed) { self.office.dismissed = false; }
         let protecting = self.office_protecting();
+        if protecting {
+            if let Some(alert) = self.notice.take_if(|a| private_message(a)) { self.office.hold(&alert); }
+            // 淡出的浮层是同一条提醒的副本，不重复计入回顾。
+            self.hud_notice.take_if(|a| private_message(a));
+            self.alerts.retain(|a| !self.office.hold(a));
+        }
         if protecting != self.office.was_protecting {
             self.office.was_protecting = protecting;
             let count = self.office.missed.len();
@@ -279,12 +298,8 @@ impl App {
     }
 
     /// 演示保护期间把会露出内容的消息收进清单。会议、系统状态和健康提醒照常。
-    pub(crate) fn office_hold_alert(&mut self, alert: &crate::extras::Alert) -> bool {
-        if !self.office_protecting() || alert.meeting.is_some() { return false; }
-        if alert.source == AlertSource::Internal && alert.title != "新邮件" { return false; }
-        self.office.missed.insert(0, Missed { title: alert.display_title().to_owned(), body: alert.display_body().into_owned(), at: chrono::Local::now().format("%H:%M").to_string() });
-        self.office.missed.truncate(MAX_MISSED);
-        true
+    pub(crate) fn office_hold_alert(&mut self, alert: &Alert) -> bool {
+        self.office_protecting() && self.office.hold(alert)
     }
 
     pub fn office_capture_changed(&mut self, protecting: bool) -> bool {
@@ -361,6 +376,7 @@ impl App {
         if !tabs.iter().any(|(tab, _)| *tab == self.office.tab) { self.office_tab(Tab::Today); }
         let searching = !self.office.query.trim().is_empty();
         self.office_rail(c, env, &tabs, searching);
+        if self.office.view == Some(View::Recap) && self.office_protecting() { self.office.view = None; }
         self.office_bar(c);
         let body = self.settings.office_size.body();
         self.office.scroll_max = 0;

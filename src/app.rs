@@ -6051,7 +6051,7 @@ impl App {
             let screen=c.ui.ctx().screen_rect();
             let free=egui::Ui::new(c.ui.ctx().clone(),egui::Id::new("nav-hold"),egui::UiBuilder::new().layer_id(c.ui.layer_id()).max_rect(screen));
             for (x, direction, id) in [(edge,-1.0,"nav-l"),(self.page_width.pos-edge,1.0,"nav-r")] {
-                let held=self.nav_hold.filter(|(next,at)|c.live && *next==(direction>0.0));
+                let held=self.nav_hold.filter(|(next,_)|c.live && *next==(direction>0.0));
                 let away=held.is_some_and(|(_,at)|c.to_local(at).distance(Pos2::new(x,arrow_y))>0.5);
                 let (x,arrow_y)=held.map_or((x,arrow_y),|(_,at)|{let at=c.to_local(at);(at.x,at.y)});
                 let arrow_card=if held.is_some() {

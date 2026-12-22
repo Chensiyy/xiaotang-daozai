@@ -14,7 +14,7 @@ const NUM: &str = r"(?:\d{1,2}|[零一二两三四五六七八九十]{1,3})";
 /// 开头的时间说法：日期、时段、钟点都可省略，但至少要有一项。
 static WHEN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"^(?:(?P<rel>今天|明天|后天|大后天|今早|今晚|明早|明晚)|(?P<next>下)?(?:个)?(?:周|星期|礼拜)(?P<wd>[一二三四五六日天])|(?:(?P<mo>\d{{1,2}})月)(?P<md>\d{{1,2}})[日号]?)?\s*(?P<part>凌晨|早上|上午|中午|下午|傍晚|晚上)?\s*(?:(?P<h>\d{{1,2}})[:：](?P<m>\d{{2}})|(?P<ch>{NUM})点(?P<cm>半|一刻|三刻|{NUM}分|\d{{1,2}}|[零一二两三四五六七八九十]{{2,3}}|十)?)?"
+        r"^(?:(?P<rel>今天|明天|后天|大后天|今早|今晚|明早|明晚)|(?P<next>下)?(?:个)?(?:周|星期|礼拜)(?P<wd>[一二三四五六日天])|(?:(?P<mo>\d{{1,2}})月)(?P<md>\d{{1,2}})[日号]?)?\s*(?P<part>凌晨|早上|上午|中午|下午|傍晚|晚上)?\s*(?:(?P<h>\d{{1,2}})[:：](?P<m>\d{{2}})|(?P<ch>{NUM})点(?P<cm>半|一刻|三刻|{NUM}分?)?)?"
     ))
     .unwrap()
 });
@@ -46,7 +46,7 @@ fn leading(text: &str, now: NaiveDateTime, strict: bool) -> Option<(NaiveDateTim
         return Some((now.with_second(0)? + Duration::minutes(minutes), found.get(0)?.end()));
     }
     let found = WHEN.captures(text)?;
-    let end = found.get(0)?.end();
+    let mut end = found.get(0)?.end();
     if end == 0 { return None; }
     let has_day = ["rel", "wd", "mo"].iter().any(|name| found.name(name).is_some());
     let rel = found.name("rel").map(|m| m.as_str());
@@ -63,6 +63,12 @@ fn leading(text: &str, now: NaiveDateTime, strict: bool) -> Option<(NaiveDateTim
             Some("半") => 30,
             Some("一刻") => 15,
             Some("三刻") => 45,
+            // 「三点五 开会」有分钟，「三点五楼见」「三点15人参会」的数字属于标题。
+            Some(minute) if !minute.ends_with('分') && (text[end..].starts_with(['人', '组', '位', '号', '楼', '个', '对'])
+                || minute.chars().count() == 1 && minute != "十" && text[end..].starts_with(char::is_alphanumeric)) => {
+                end -= minute.len();
+                0
+            }
             Some(minute) => number(minute.trim_end_matches('分'))?,
         }))
     } else { None };
@@ -161,6 +167,11 @@ mod tests {
             ("明天三点一对一沟通", "一对一沟通", "12-23 15:00"),
             ("明天三点二组例会", "二组例会", "12-23 15:00"),
             ("明天三点五分要货清单", "要货清单", "12-23 15:05"),
+            ("明天三点五 开会", "开会", "12-23 15:05"),
+            ("明天三点五楼见", "五楼见", "12-23 15:00"),
+            ("明天三点15人参会", "15人参会", "12-23 15:00"),
+            ("周一下午两点30 领资料", "领资料", "12-28 14:30"),
+            ("三点二十开会", "开会", "12-22 15:20"),
             ("三点二十 开会", "开会", "12-22 15:20"),
             ("周一 复盘", "复盘", "12-28 09:00"),
         ] {
