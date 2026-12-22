@@ -892,6 +892,8 @@ impl eframe::App for Shell {
             }
         }
         #[cfg(windows)]
+        let game_guard;
+        #[cfg(windows)]
         {
             while let Ok(observation)=self.system_rx.try_recv(){
                 #[cfg(feature="sdk-js")]
@@ -916,8 +918,7 @@ impl eframe::App for Shell {
                 self.system_ready=true;
             }
             let island = daozai::display_layout::selected(&self.app.displays,self.app.island_display_id()).map(|d|d.bounds);
-            self.hidden = daozai::system::fullscreen(foreground_changed)
-                .is_some_and(|active| active.hides_island(&self.app.settings, island, self.app.dragging_position()));
+            (self.hidden, game_guard) = self.app.update_fullscreen(daozai::system::fullscreen(foreground_changed), island);
             // 毛玻璃：在岛体左右两侧和画布底边（都在窗口区域之外）取样，估计岛背后的明暗。
             if self.app.effective_skin().is_glass() && !self.hidden {
                 let sampler=self.backdrop.get_or_insert_with(daozai::backdrop::Sampler::start);
@@ -1110,7 +1111,7 @@ impl eframe::App for Shell {
         if !env.material_active {
             if let Some(material) = &mut self.material { material.suspend(); }
         }
-        // 全屏隐藏时窗口仍保留一小块不可见的触摸唤醒区：画面完全不绘制，鼠标照旧透传。
+        // 普通全屏允许触摸临时唤醒，游戏防误触期间始终隐藏。
         #[cfg(windows)]
         let hidden_now = self.hidden && !self.app.touch_revealed();
         #[cfg(not(windows))]
@@ -1279,8 +1280,8 @@ impl eframe::App for Shell {
                 glass, out.blur, ppp, out.editing && interactive, interactive && out.expanded,
                 out.resident_clip.as_deref().filter(|_| !hidden_now),
             );
-            // 仅触摸屏需要保留唤醒区和临时监听，普通鼠标沿用系统穿透。
-            let touch_only = !out.handoff_hidden && (hidden_now || out.click_through && out.notice_hit.is_none());
+            // 游戏防误触时保持窗口区域为空，触摸唤醒区即使返回 HTTRANSPARENT 也会挡住其他进程的点击。
+            let touch_only = !game_guard && !out.handoff_hidden && (hidden_now || out.click_through && out.notice_hit.is_none());
             let watch_blank = !hidden_now && self.app.touch_blank_watch_active();
             let has_touch = (touch_only || watch_blank) && !env.screen_locked && unsafe {
                 use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_MAXIMUMTOUCHES};
