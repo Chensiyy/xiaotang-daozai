@@ -1338,6 +1338,12 @@ impl eframe::App for Shell {
                         Ok(Some(rx))=>self.seek_rx=Some((message,rx)),Ok(None)=>{},Err(())=>self.app.say(daozai::tr!("播放器正在响应，请稍后重试", "The music app is busy. Try again shortly.")),
                     }
                 }
+                Cmd::OpenMusicPlayer(source)=>{
+                    #[cfg(windows)]
+                    if self.app.module_on(app::MUSIC_PAGE) && self.media.lock().is_ok_and(|m|m.source==source){
+                        self.app.open_music_player(ctx,source);
+                    }
+                }
                 Cmd::MusicVolume(command,source)=>{
                     if !self.app.module_on(app::MUSIC_PAGE) {continue;}
                     self.media_fast_until=Some(Instant::now()+Duration::from_secs(3));self.media_enabled.set_interval(smtc::POLL_FAST);

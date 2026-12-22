@@ -97,7 +97,10 @@ impl NowPlaying {
 
     /// 浏览器只提供标题时可单独显示播放控件，不把标题当成歌曲搜索。
     pub(crate) fn browser_audio(&self)->bool {
-        if self.playback_type!=MediaKind::Music || self.title.trim().is_empty() {return false;}
+        self.playback_type==MediaKind::Music && !self.title.trim().is_empty() && self.browser_source()
+    }
+
+    pub(crate) fn browser_source(&self)->bool {
         let source=self.source.to_ascii_lowercase();
         matches!(source.strip_suffix(".exe").unwrap_or(&source),
             "msedge"|"chrome"|"firefox"|"mozilla.firefox"|"brave"|"opera"|"operastable"|"vivaldi")
