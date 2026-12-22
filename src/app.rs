@@ -62,6 +62,7 @@ pub(crate) const HUD_TRACK_X: f32 = 48.0;
 pub(crate) const HUD_TRACK_W: f32 = 150.0;
 pub const BAR_W_MIN: f32 = 44.0; // 极简小条
 pub const BAR_H_MIN: f32 = 4.5;
+const CLICK_BAR: (f32, f32) = (92.0, 20.0);
 pub const FLARE: f32 = 17.6; // 顶部外翻肩宽
 pub const FLARE_H: f32 = 16.0; // 外翻收敛高度
 pub const RAD: f32 = 33.0; // 底部圆角
@@ -522,7 +523,7 @@ pub struct FrameOut {
     pub strip_hover_area: Option<Rect>,
     /// 光标停在原触发区的岛外部分时，由原生监视线程检测移动。
     pub watch_outside_hover: bool,
-    /// 极简细条只感应悬停，鼠标点击交给下面的应用。
+    /// 悬停展开的极简细条将鼠标点击交给下面的应用。
     pub click_through: bool,
     pub notice_hit: Option<Rect>,
     /// 当前可点击的通知范围（相对 `win` 左上角），供顶部任务栏遮挡判断。
@@ -3099,6 +3100,9 @@ impl App {
 
     pub fn progress(&self) -> f32 {
         let (bw, bh) = self.base_size();
+        // 靠近细线时只放大点击目标，不提前显示面板内容。
+        if !self.open && self.settings.expand_on_click && self.effective_minimal()
+            && (if self.side() {self.w.pos} else {self.h.pos}) <= CLICK_BAR.1+0.5 {return 0.0;}
         // 左右停靠时面板沿水平方向从边缘滑出，用宽度衡量展开程度。
         if self.side() {return (self.w.pos - bw) / (PW - bw).max(1.0);}
         (self.h.pos - bh) / (self.page_height.pos - bh).max(1.0)
@@ -3446,7 +3450,11 @@ impl App {
         let (offset,badge,notice)=self.bar_parts(win,island_rect);
         self.last_island = island_rect.translate(offset);
         let cx=win.center().x+offset.x;
-        let hit = if side {self.side_hit_rect(win,p_prev,self.page_height.pos).translate(offset)} else {orient(self.hit_rect(cx, top, p_prev))};
+        let strip=self.effective_minimal() && !self.follow.minimal()
+            && self.notice.is_none() && self.notification_bell().is_none() && !self.island_lyrics_active();
+        let click_strip=strip && self.settings.expand_on_click;
+        let hit = if click_strip && !self.open {self.last_island}
+            else if side {self.side_hit_rect(win,p_prev,self.page_height.pos).translate(offset)} else {orient(self.hit_rect(cx, top, p_prev))};
         self.last_hit=hit;
         let page_before=self.page;
         let previous_menu=self.shelf_menu_rect.take();
@@ -3454,9 +3462,7 @@ impl App {
         let inside = !env.fullscreen_hidden && env.cursor.is_some_and(|c| hit.contains(c) || over_bridge || previous_menu.is_some_and(|r|r.contains(c)));
         let can_keep_hover = !env.fullscreen_hidden && !env.screen_locked && self.position_drag.is_none();
         // 以静止细线为准，避免收起动画和悬停形变把感应区撑到标签栏以外。
-        let strip_hover_area = (can_keep_hover && self.settings.wide_minimal_hover
-            && !self.settings.expand_on_click && self.effective_minimal() && !self.follow.minimal()
-            && self.notice.is_none() && self.notification_bell().is_none() && !self.island_lyrics_active())
+        let strip_hover_area = (can_keep_hover && strip && (self.settings.wide_minimal_hover || self.settings.expand_on_click))
             .then(|| {
                 let (w,h)=self.base_size();
                 let margin=if side {Vec2::new(20.,42.)} else {Vec2::new(42.,20.)};
@@ -3715,7 +3721,7 @@ impl App {
         if alpha<1.0 {ui.multiply_opacity(alpha);}
         let want = want && !hotkey_closed && !self.follow.minimal();
         let hover_delay=self.settings.expand_speed.hover_delay(self.effective_minimal() && !near_strip);
-        self.morph(want, hotkey_closed, hover_delay, env.t, dt);
+        self.morph(want, hotkey_closed, hover_delay, env.t, dt, click_strip && near_strip);
         #[cfg(feature="sdk-js")]
         if !self.open || env.screen_locked || env.fullscreen_hidden {
             if let Some(saved) = self.pinned_return_page.take() {
@@ -3891,6 +3897,12 @@ impl App {
             crate::christmas_desktop::paint_island(&painter, body, outline.as_deref(), radius);
         }
         let content_from=crate::skin_paint::shape_count(&ctx,layer);
+        if click_strip && minimal_pill {
+            if inside {ctx.set_cursor_icon(egui::CursorIcon::PointingHand);}
+            let opacity=smoothstep(BAR_H_MIN,CLICK_BAR.1,w.min(h));
+            let size=if side {Vec2::new(3.0,28.0)}else{Vec2::new(28.0,3.0)};
+            painter.rect_filled(Rect::from_center_size(panel.center(),size),1.5,paint::alpha(theme::WHITE,0.75*opacity));
+        }
 
         // 内容只随形体「揭开」：不缩放，按面板裁剪，到 55% 才开始淡入
         let reveal = if self.open { smoothstep(0.50, 0.97, p) } else { smoothstep(0.55, 0.92, p) };
@@ -4071,6 +4083,7 @@ impl App {
             Rect::from_center_size(Pos2::new(cx, top + (bh * SWELL.1 + 12.0) / 2.0), Vec2::new(bw * SWELL.0 + 24.0, bh * SWELL.1 + 12.0))
         };
         region=orient(region);
+        if click_strip && !self.open {region=panel;}
         // 拿起放大、甩动拉伸以及加深的投影都要留在窗口区域内，否则两端会被系统裁掉。
         if self.drag_lift.pos.abs()>0.005 || self.drag_stretch.pos.abs()>0.001 {region=region.union(panel.expand2(Vec2::new(18.0,22.0)));}
         if let Some(r)=center_guide {region=region.union(r);}
@@ -4115,7 +4128,7 @@ impl App {
             shapes
         };
         // 常驻条两端的动画留白不能盖住相邻窗口按钮。
-        let resident_clip=(!side && !self.open && !minimal_strip && pc<=0.1 && lifted<0.001 && self.drag_stretch.pos.abs()<=0.001 && !self.drag_hot
+        let resident_clip=(!self.open && (click_strip || !side && !minimal_strip) && pc<=0.1 && lifted<0.001 && self.drag_stretch.pos.abs()<=0.001 && !self.drag_hot
             && self.w.settled(PW) && self.h.settled(self.expanded_height()) && center_guide.is_none() && !message_light && self.shelf_menu_rect.is_none()).then(&outlines);
         let glass_region=(glass_skin && self.settings.glass_blur || env.opaque_surface)
             .then(||resident_clip.clone().unwrap_or_else(outlines));
@@ -4200,7 +4213,8 @@ impl App {
             repaint_after.min(Duration::from_millis(32))
         } else { repaint_after };
         cmds.append(&mut self.pending);
-        let next_hit=if side {self.side_hit_rect(win,self.progress(),self.page_height.pos).translate(offset)} else {orient(self.hit_rect(cx,top,self.progress()))};
+        let next_hit=if click_strip && !self.open {panel}
+            else if side {self.side_hit_rect(win,self.progress(),self.page_height.pos).translate(offset)} else {orient(self.hit_rect(cx,top,self.progress()))};
         #[cfg(feature="sdk-js")]
         if page_before!=self.page || !self.open || self.page<PAGE_NAMES.len()
             || self.status_values_blocked(env) {
@@ -4259,7 +4273,7 @@ impl App {
             page_scroll_area:self.page_scroll_area.or(canvas_scroll).map(rel),
             strip_hover_area:strip_hover_area.filter(|_|minimal_strip && !self.open).map(rel),
             watch_outside_hover:opening_area_hovered && !inside || self.open && (over_bridge || self.t<self.touch_hold_until || self.t<self.touch_recent_until),
-            click_through: minimal_strip && !self.open && self.position_drag.is_none(),
+            click_through: minimal_strip && !click_strip && !self.open && self.position_drag.is_none(),
             notice_hit:notice_shape.into_iter().chain(notice_details).chain(messenger_rect).chain(self.shelf_menu_rect).reduce(|a,b|a.union(b)).map(rel),
             top_bar_notice:top_bar_notice.into_iter().chain(notice_details.map(|r|r.intersect(ui.max_rect()))).filter(|r|r.is_positive()).reduce(|a,b|a.union(b)).map(rel),
             file_drop_zone,
@@ -5097,8 +5111,10 @@ impl App {
     }
 
     /// 悬停状态机：意图缓冲 → 弹簧展开 → 离开延迟 → 临界阻尼收起；全程可打断。
-    fn morph(&mut self, want: bool, close_now: bool, hover_delay: f64, t: f64, dt: f32) {
-        let (bw, bh) = self.base_size();
+    fn morph(&mut self, want: bool, close_now: bool, hover_delay: f64, t: f64, dt: f32, preview: bool) {
+        let (bw, bh) = if preview && !want {
+            if self.side() {(CLICK_BAR.1,CLICK_BAR.0)} else {CLICK_BAR}
+        } else {self.base_size()};
         if self.fullscreen_hidden || self.position_drag.is_some() {
             // 全屏期间清掉悬停意图，鼠标离开原区域后才重新接受悬停。
             self.open=false;
