@@ -1810,7 +1810,7 @@ pub(crate) fn settings_label(ui:&mut egui::Ui,text:&str){
 }
 const SUPPORT_RECENT_URI: &str = "support-recent-uri";
 const SUPPORT_WALL_URI: &str = "support-wall-uri";
-const BUNDLED_SUPPORTERS: usize = 108;
+const BUNDLED_SUPPORTERS: usize = 275;
 
 fn about_sponsor(ui:&mut egui::Ui){
     let accent=settings_color(ui.ctx(),Color32::from_rgb(204,188,255),Color32::from_rgb(99,67,168));
@@ -1860,12 +1860,12 @@ fn support_author(ui:&mut egui::Ui, supporters: &mut crate::supporters::State){
                 }
             });
         });
-        ui.label(egui::RichText::new(crate::tr!("按累计支持排序", "Ranked by total contributions")).size(11.0).weak());
+        ui.label(egui::RichText::new(crate::tr!("小唐的几款软件共用这面墙，按累计支持排序", "Ranked by total contributions across all apps")).size(11.0).weak());
         ui.add_space(4.0);
         let image = match snapshot {
             Some(data) => egui::Image::from_bytes(format!("bytes://supporters/wall-{}.webp", data.version), data.wall.clone()),
             None => egui::Image::new(egui::include_image!("../assets/support/wall.webp")),
-        }.fit_to_original_size(1.0).max_width(ui.available_width()).alt_text(crate::tr!("岛仔感谢墙", "Daozai supporters"));
+        }.fit_to_original_size(1.0).max_width(ui.available_width()).alt_text(crate::tr!("小唐的感谢墙", "Xiaotang supporters"));
         add_support_image(ui, image, SUPPORT_WALL_URI);
         return;
     }
@@ -1927,13 +1927,13 @@ fn support_author(ui:&mut egui::Ui, supporters: &mut crate::supporters::State){
     if !open {
         ui.separator();
         let count = snapshot.map_or(BUNDLED_SUPPORTERS, |data| data.count);
-        ui.label(crate::tr!("已有 {count} 位朋友请岛仔喝过咖啡", "{count} people have supported Daozai";));
+        ui.label(crate::tr!("已有 {count} 位朋友请小唐喝过咖啡", "{count} people have supported Xiaotang";));
         let view_wall = ui.horizontal_wrapped(|ui| {
             ui.label(egui::RichText::new(crate::tr!("最近支持", "Recent Supporters")).size(11.0).weak());
             let image = match snapshot {
                 Some(data) => egui::Image::from_bytes(format!("bytes://supporters/recent-{}.webp", data.version), data.recent.clone()),
                 None => egui::Image::new(egui::include_image!("../assets/support/recent.webp")),
-            }.max_size(egui::vec2(190.0, 29.0)).alt_text(crate::tr!("最近支持的朋友", "Recent Daozai supporters"));
+            }.max_size(egui::vec2(190.0, 29.0)).alt_text(crate::tr!("最近支持的朋友", "Recent supporters"));
             add_support_image(ui, image, SUPPORT_RECENT_URI);
             ui.link(crate::tr!("查看感谢墙 →", "View supporters →")).clicked()
         }).inner;
