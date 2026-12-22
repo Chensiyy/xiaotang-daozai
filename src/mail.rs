@@ -368,6 +368,8 @@ pub struct Meeting {
     pub at: String,
     /// iCalendar 的 `UID`；邮件和日历两条来源靠它 + 开始时间去重。
     pub uid: String,
+    /// 线上会议的入会链接，只保留已知会议服务的地址。
+    pub join: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -576,6 +578,7 @@ fn event_of(fields: &[(String, String)]) -> Option<Meeting> {
         .or_else(||all_day.then(||naive.date_naive().succ_opt()?.and_hms_opt(0,0,0)?.and_local_timezone(chrono::Local).earliest().map(|at|at.timestamp())).flatten());
     let title = get("SUMMARY").map(|v| ics_text(&v)).filter(|t| !t.is_empty()).unwrap_or_else(|| crate::tr!("会议", "Meeting").to_string());
     Some(Meeting {
+        join: crate::meeting_link::from_fields(fields),
         all_day,
         title,
         start: naive.timestamp(),
