@@ -28,6 +28,8 @@ const GANSS_GS3104T_PRO_RECEIVER: &str = "GANSS GS3104T Pro 2.4G 接收器";
 const GANSS_ES101T_RECEIVER: &str = "GANSS ES101T 2.4G 接收器";
 const SONIX_024F_RECEIVER: &str = "Sonix 2.4G 键盘接收器";
 const NUT108_RECEIVER: &str = "维咖 NUT108 2.4G 接收器";
+pub(super) const V98_PRO_RECEIVER: &str = "VGN V98 Pro 2.4G 接收器";
+pub(super) const V98_PRO_PRODUCT: &str = "VGN V98 PRO 2.4G Dongle";
 
 fn shared_receiver_name(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
@@ -126,6 +128,7 @@ fn receiver_snapshot_with_metadata(
                         .to_ascii_lowercase()
                 };
                 match hardware {
+                    "VID_320F&PID_5088" if read_product().eq_ignore_ascii_case(V98_PRO_PRODUCT) => V98_PRO_RECEIVER,
                     "VID_0C45&PID_FEF9" if read_product() == "x87 v2" => {
                         "前行者 X87 V2 2.4G 接收器"
                     }
@@ -182,7 +185,8 @@ fn receiver_snapshot_with_metadata(
                     _ => listed,
                 }
             };
-            let receiver_icon_kind = named_device_kind(name)
+            let receiver_icon_kind = (name == V98_PRO_RECEIVER).then_some(DeviceKind::Keyboard)
+                .or_else(|| named_device_kind(name))
                 .or_else(|| product_name(&instance).as_deref().and_then(named_device_kind))
                 .or_else(|| {
                     if shared_receiver_name(name) { None } else { hid_kind(&instance) }
@@ -239,7 +243,7 @@ fn locate_usb_node(instance: &str) -> Option<u32> {
     (result == CR_SUCCESS).then_some(node)
 }
 
-fn usb_product_name(instance: &str) -> Option<String> {
+pub(super) fn usb_product_name(instance: &str) -> Option<String> {
     let node = locate_usb_node(instance)?;
     let mut text = [0u16; 128];
     let mut size = std::mem::size_of_val(&text) as u32;
@@ -1252,6 +1256,23 @@ mod tests {
             });
             assert_eq!(devices.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), expected);
             assert!(devices.iter().all(|device| device.battery.is_none() && device.reading.is_none()));
+        }
+    }
+
+    #[test]
+    fn v98_pro_only_uses_the_matching_shared_receiver() {
+        let instance=r"USB\VID_320F&PID_5088\TEST";
+        let mut battery=usb_battery::Poller::new();
+        for (product,matched) in [
+            ("VGN V98 PRO 2.4G Dongle",true), ("VGN S99 2.4G Dongle",false),
+            ("VGN V98 PRO V4",false), ("VXE V87",false), ("",false),
+        ] {
+            let devices=receiver_snapshot_with_product(None,[instance],|_| Some(product.into()));
+            assert_eq!(devices[0].name,if matched {"VGN V98 Pro 2.4G 接收器"} else {"2.4G 键盘接收器"});
+            for enhanced in [false,true] {
+                battery.sync(&devices,None,Instant::now(),enhanced);
+                assert_eq!(battery.protocol(&devices[0].id).is_some(),matched);
+            }
         }
     }
 

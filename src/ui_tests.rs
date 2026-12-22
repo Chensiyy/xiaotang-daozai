@@ -4368,7 +4368,7 @@ fn wide_minimal_hover_reaches_the_screen_edge_and_nearby_tabs_on_each_dock() {
             assert!(!h.app.open);
         }
         h.app.settings.expand_on_click=true;
-        assert!(side_frame_with(&mut h,None).strip_hover_area.is_none());
+        assert!(side_frame_with(&mut h,None).strip_hover_area.is_some());
     }
 }
 
@@ -4389,6 +4389,39 @@ fn wide_minimal_hover_uses_normal_dwell_and_resets_on_exit() {
 }
 
 #[test]
+fn minimal_click_preview_only_captures_visible_bar_on_each_dock() {
+    use crate::model::Dock;
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
+    for dock in [Dock::Top,Dock::Bottom,Dock::Left,Dock::Right] {
+        let mut h=H::new();
+        h.app.settings.dock=dock;
+        h.app.settings.minimal=true;
+        h.app.settings.expand_on_click=true;
+        for _ in 0..60 {side_frame(&mut h,None);}
+        let line=side_frame(&mut h,None);
+        assert!(!line.click_through && line.hit.contains(h.app.last_island.center()));
+        let area=line.strip_hover_area.unwrap();
+        let near=area.min+Vec2::splat(2.0);
+        for _ in 0..60 {side_frame_with(&mut h,Some(near));}
+        let bar=side_frame_with(&mut h,Some(near));
+        assert!(!h.app.open && !bar.click_through && !bar.hit.contains(near));
+        assert!(bar.hit.width()>line.hit.width()+8.0 && bar.hit.height()>line.hit.height()+8.0);
+        assert!(bar.region.contains_rect(bar.hit) && area.contains_rect(bar.hit));
+        assert_eq!(bar.strip_hover_area,Some(area));
+        for _ in 0..60 {side_frame(&mut h,None);}
+        assert!((side_frame(&mut h,None).hit.size()-line.hit.size()).length()<1.0);
+        let pos=bar.hit.center();
+        for _ in 0..60 {side_frame(&mut h,Some(pos));}
+        for pressed in [true,false] {
+            side_frame_events(&mut h,Some(pos),vec![egui::Event::PointerButton{
+                pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()
+            }]);
+        }
+        assert!(h.app.open,"{dock:?} 靠近后单击小条应展开");
+    }
+}
+
+#[test]
 fn click_expansion_ignores_hover_and_keeps_leave_to_close() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     for minimal in [false,true] {
@@ -4400,6 +4433,7 @@ fn click_expansion_ignores_hover_and_keeps_leave_to_close() {
         let cursor=Pos2::new(WIN_W/2.0,if minimal {2.0}else{12.0});
         h.hover(cursor,1.0);
         assert!(!h.app.open,"仅移动指针不展开");
+        assert!(!h.click_through,"点击展开时 Windows 必须把点击交给岛仔");
         h.click(cursor);
         assert!(h.app.open,"单击胶囊或细线时展开");
         h.hover(cursor,0.5);
