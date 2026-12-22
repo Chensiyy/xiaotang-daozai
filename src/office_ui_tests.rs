@@ -276,6 +276,70 @@ fn quick_input_adds_searches_and_leaves() {
 }
 
 #[test]
+fn workbench_masks_mail_before_display_and_search() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = office();
+    h.app.settings.visible_pages[crate::app::MAIL_PAGE] = true;
+    h.app.settings.mail_enabled = true;
+    let mut item = mail_code_banner_item(7);
+    item.subject = "验证码 482731".into();
+    item.from = "测试 482731".into();
+    h.app.mail.recent = vec![item];
+    open(&mut h);
+    assert!(shown(&h, "验证码") && !shown(&h, "482731"));
+    h.app.office_quick();
+    h.app.office.query = "测试".into();
+    settle(&mut h);
+    assert!(shown(&h, "验证码") && !shown(&h, "482731"));
+    h.app.office.query = "482731".into();
+    h.frame(vec![]);
+    assert!(!shown(&h, "验证码"), "不能用隐藏的验证码反查邮件");
+}
+
+#[cfg(windows)]
+#[test]
+fn workbench_restarting_protection_rejects_old_call_updates() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = office();
+    h.app.settings.office_auto_protect = true;
+    h.app.sync_office_watch(&h.ctx);
+    let old = h.app.office.call.clone();
+    h.app.settings.office_auto_protect = false;
+    h.app.sync_office_watch(&h.ctx);
+    h.app.settings.office_auto_protect = true;
+    h.app.sync_office_watch(&h.ctx);
+    let current = h.app.office.call.clone();
+    h.app.settings.office_auto_protect = false;
+    h.app.sync_office_watch(&h.ctx);
+    current.store(true, std::sync::atomic::Ordering::Relaxed);
+    old.store(false, std::sync::atomic::Ordering::Relaxed);
+    assert!(current.load(std::sync::atomic::Ordering::Relaxed));
+}
+
+#[test]
+fn workbench_wrap_skips_disabled_and_future_tasks() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    for enabled in [true, false] {
+        let mut h = office();
+        h.app.settings.visible_pages[TODO_PAGE] = enabled;
+        h.app.todos.items = vec![todo("今天的任务", Some("2026-10-28 14:00")), todo("下周的任务", Some("2026-11-03 09:00"))];
+        h.app.settings.office_wrap = true;
+        h.app.settings.office_off_work = 18 * 60;
+        h.t += 2.0;
+        h.frame_at_clock(vec![], 60.0, "18:00:00");
+        let notice = h.app.history.iter().find(|alert| alert.title == crate::office::WRAP_TITLE).unwrap();
+        assert_eq!(notice.body.contains("还有 1 项"), enabled, "{}", notice.body);
+        assert!(!notice.body.contains("还有 2 项"));
+        h.app.office_open(View::Wrap);
+        h.app.hold_open = true;
+        settle(&mut h);
+        assert_eq!(shown(&h, "到期的顺延到明天"), enabled);
+        assert_eq!(shown(&h, "今天的任务"), enabled);
+        assert!(!shown(&h, "下周的任务"));
+    }
+}
+
+#[test]
 fn guard_holds_private_alerts_and_hands_them_back() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut h = office();

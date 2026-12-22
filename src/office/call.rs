@@ -34,12 +34,12 @@ pub(crate) fn active() -> bool {
     false
 }
 
-/// 每 3 秒检查一次；关闭时只睡眠，不读取任何内容。
+/// 每 3 秒检查一次，关闭后退出本轮监听。
 #[cfg(windows)]
 pub fn watch(enabled: std::sync::Arc<std::sync::atomic::AtomicBool>, busy: std::sync::Arc<std::sync::atomic::AtomicBool>, repaint: impl Fn() + Send + 'static) {
     use std::sync::atomic::Ordering::Relaxed;
-    let _ = std::thread::Builder::new().name("office-call".into()).spawn(move || loop {
-        let now = enabled.load(Relaxed) && active();
+    let _ = std::thread::Builder::new().name("office-call".into()).spawn(move || while enabled.load(Relaxed) {
+        let now = active();
         if busy.swap(now, Relaxed) != now { repaint(); }
         std::thread::sleep(std::time::Duration::from_secs(3));
     });

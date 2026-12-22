@@ -98,12 +98,16 @@ pub(crate) struct State {
     pub hotkey_error: bool,
 }
 
+fn due_by(item: &TodoItem, today: &str) -> bool {
+    item.due.as_deref().and_then(|due| due.get(..10)).is_some_and(|day| day <= today)
+}
+
 /// 一次性且未完成、日期是今天或更早的待办，时间不变挪到明天。返回挪动的数量。
 pub(crate) fn postpone(items: &mut [TodoItem], today: NaiveDate) -> usize {
     let (now, next) = (today.format("%Y-%m-%d").to_string(), (today + Duration::days(1)).format("%Y-%m-%d").to_string());
     let mut moved = 0;
-    for item in items.iter_mut().filter(|item| !item.is_repeating() && item.done_on.is_none()) {
-        let Some(due) = item.due.as_mut().filter(|due| due.get(..10).is_some_and(|day| day <= now.as_str())) else { continue; };
+    for item in items.iter_mut().filter(|item| !item.is_repeating() && item.done_on.is_none() && due_by(item, &now)) {
+        let Some(due) = item.due.as_mut() else { continue; };
         due.replace_range(..10, &next);
         item.reminded = false;
         moved += 1;
@@ -264,8 +268,13 @@ impl App {
             && !protecting && !self.fullscreen_hidden && !env.screen_locked && self.office.meeting.is_none() {
             self.settings.office_wrap_day = env.today.clone();
             self.settings.save();
-            let left = self.todos.items.iter().filter(|item| item.scheduled_on(&env.today) && !item.done_for(&env.today)).count();
-            self.alert(WRAP_TITLE, crate::tr!("还有 {left} 项没做完，花半分钟收个尾", "{left} open tasks. Take a moment to wrap up"; left = left), 5, false);
+            let left = self.wrap_tasks(&env.today).count();
+            let body = if left == 0 {
+                crate::tr!("花半分钟回顾今天，看看明天的安排", "Review today and check tomorrow’s schedule").to_owned()
+            } else {
+                crate::tr!("还有 {left} 项没做完，花半分钟收个尾", "{left} open tasks. Take a moment to wrap up"; left = left)
+            };
+            self.alert(WRAP_TITLE, body, 5, false);
         }
     }
 
@@ -301,7 +310,12 @@ impl App {
             call::watch(enabled.clone(), self.office.call.clone(), move || ctx.request_repaint_of(egui::ViewportId::ROOT));
             self.office.watch = Some(enabled);
         } else if !wanted {
-            if let Some(enabled) = self.office.watch.take() { enabled.store(false, Relaxed); self.office.call.store(false, Relaxed); }
+            if let Some(enabled) = self.office.watch.take() {
+                enabled.store(false, Relaxed);
+                // 旧线程可能还在查询系统。新一轮使用独立状态，迟到的结果无法切换保护。
+                self.office.call = Arc::default();
+                self.office.dismissed = false;
+            }
         }
     }
 
@@ -536,8 +550,8 @@ impl App {
             found.extend(events.map(|event| Found { action: Action::Event(event.clone()), kind: crate::tr!("日程", "Event"), text: event.title.clone(), note: event.at.clone() }));
         }
         if self.mail_active() && !self.office_protecting() {
-            found.extend(self.mail.recent.iter().filter(|mail| mail.subject.to_lowercase().contains(&needle) || mail.from.to_lowercase().contains(&needle)).take(2)
-                .map(|mail| Found { action: Action::Mail(mail.account.clone(), mail.uid), kind: crate::tr!("邮件", "Mail"), text: mail.subject.clone(), note: mail.from.clone() }));
+            found.extend(self.mail.recent.iter().map(|mail| self.display_mail(mail)).filter(|mail| mail.subject.to_lowercase().contains(&needle) || mail.from.to_lowercase().contains(&needle)).take(2)
+                .map(|mail| Found { action: Action::Mail(mail.account, mail.uid), kind: crate::tr!("邮件", "Mail"), text: mail.subject, note: mail.from }));
         }
         found.extend(clips(&needle));
         found.truncate(limit);
@@ -614,13 +628,22 @@ impl App {
         }
     }
 
+    fn wrap_tasks<'a>(&'a self, today: &'a str) -> impl Iterator<Item = &'a TodoItem> {
+        let enabled = self.module_on(TODO_PAGE);
+        self.todos.items.iter().filter(move |item| enabled && item.scheduled_on(today) && !item.done_for(today)
+            && (item.is_repeating() || item.due.is_none() || due_by(item, today)))
+    }
+
+    fn movable_tasks(&self, today: &str) -> usize {
+        self.wrap_tasks(today).filter(|item| !item.is_repeating() && item.due.is_some()).count()
+    }
+
     /// 今天的完成情况：待办、会议、未完成、明天第一场。
     fn office_day(&self, env: &Env) -> (Vec<String>, Vec<crate::mail::Meeting>, Vec<String>, Option<crate::mail::Meeting>) {
         let (now, today) = (calendar_now(env), calendar_today(env));
         let todos_on = self.module_on(TODO_PAGE);
         let done = self.todos.items.iter().filter(|item| todos_on && item.done_on.as_deref().is_some_and(|day| day.starts_with(&env.today))).map(|item| item.text.clone()).collect();
-        let open = self.todos.items.iter().filter(|item| todos_on && item.scheduled_on(&env.today) && !item.done_for(&env.today)
-            && item.due.as_deref().is_none_or(|due| item.is_repeating() || due.get(..10).is_some_and(|day| day <= env.today.as_str()))).map(|item| item.text.clone()).collect();
+        let open = self.wrap_tasks(&env.today).map(|item| item.text.clone()).collect();
         let day = |day| -> Vec<_> { if self.module_on(CALENDAR_PAGE) { self.calendar_entries(day).into_iter().map(|entry| entry.event.clone()).filter(|event| !event.all_day).collect() } else { Vec::new() } };
         let held = day(today).into_iter().filter(|event| has_ended(event, now)).collect();
         (done, held, open, day(today + Duration::days(1)).into_iter().min_by_key(|event| event.start))
@@ -660,7 +683,7 @@ impl App {
             self.text(c, x + 14.0, y + 44.0, label, 11.5, Color32::from_gray(200), H::Left);
         }
         let top = body.top() + 114.0;
-        c.centered_text(left, top + 8.0, if open.is_empty() { crate::tr!("今天的待办都做完了", "Everything for today is done") } else { crate::tr!("还没做完", "Still open") }, 12.0, W::Semibold, theme::GRAY, H::Left);
+        c.centered_text(left, top + 8.0, if !self.module_on(TODO_PAGE) { crate::tr!("待办页面已关闭", "Tasks are off") } else if open.is_empty() { crate::tr!("今天的待办都做完了", "Everything for today is done") } else { crate::tr!("还没做完", "Still open") }, 12.0, W::Semibold, theme::GRAY, H::Left);
         let foot = body.bottom() - 62.0;
         let rows = ((foot - top - 20.0) / 24.0) as usize;
         let shown = if open.len() > rows { rows - 1 } else { rows };
@@ -673,7 +696,7 @@ impl App {
         c.seg((left, foot), (right, foot), 0.8, Color32::from_white_alpha(20));
         let tomorrow = next.map_or_else(|| crate::tr!("明天还没有安排", "Nothing scheduled tomorrow").to_owned(), |event| crate::tr!("明天第一场 {time} {title}", "First tomorrow: {time} {title}"; time = clock_text(event.start), title = event.title));
         self.text(c, left, foot + 13.0, &c.fit(&tomorrow, 12.0, W::Regular, width), 12.0, theme::GRAY, H::Left);
-        let movable = { let mut copy = self.todos.items.clone(); postpone(&mut copy, calendar_today(env)) };
+        let movable = self.movable_tasks(&env.today);
         let mut x = left;
         for (label, id) in [(crate::tr!("复制日报", "Copy report"), "office-report"), (crate::tr!("到期的顺延到明天", "Move due tasks to tomorrow"), "office-postpone")] {
             if id == "office-postpone" && movable == 0 { continue; }
@@ -687,7 +710,9 @@ impl App {
     }
 
     fn office_postpone(&mut self, env: &Env) {
+        if !self.module_on(TODO_PAGE) { return; }
         let moved = postpone(&mut self.todos.items, calendar_today(env));
+        if moved == 0 { return; }
         self.todos.save();
         self.say(crate::tr!("已把 {moved} 项挪到明天", "Moved {moved} to tomorrow"; moved = moved));
     }

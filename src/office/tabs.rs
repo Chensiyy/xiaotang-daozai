@@ -304,9 +304,9 @@ impl App {
             if self.short_row(c, list, row, MESSAGE, unread.source.name(), crate::tr!("有新消息", "New messages"), ("office-chat", row)) { cmds.push(Cmd::ViewMessenger(unread)); return; }
             row += 1;
         }
-        let mails: Vec<_> = if self.mail_active() { self.mail.recent.iter().take(rows - row).map(|mail| (mail.from.clone(), mail.subject.clone(), mail.account.clone(), mail.uid)).collect() } else { Vec::new() };
-        for (from, subject, account, uid) in mails {
-            if self.short_row(c, list, row, MESSAGE, &subject, &from, ("office-mail", row)) { self.show_page(MAIL_PAGE); self.mail.open_uid = Some((account, uid)); return; }
+        let mails: Vec<_> = if self.mail_active() { self.mail.recent.iter().take(rows - row).map(|mail| self.display_mail(mail)).collect() } else { Vec::new() };
+        for mail in mails {
+            if self.short_row(c, list, row, MESSAGE, &mail.subject, &mail.from, ("office-mail", row)) { self.show_page(MAIL_PAGE); self.mail.open_uid = Some((mail.account, mail.uid)); return; }
             row += 1;
         }
         if row == 0 { note(crate::tr!("没有新消息", "No new messages")); }
@@ -453,7 +453,7 @@ impl App {
             self.text(c, left, mid, label, 12.0, theme::GRAY, H::Left);
             c.centered_text(right, mid, &value.to_string(), 12.5, W::Semibold, if value == 0 { theme::DIM } else { color }, H::Right);
         }
-        let movable = { let mut copy = self.todos.items.clone(); postpone(&mut copy, calendar_today(env)) };
+        let movable = self.movable_tasks(&env.today);
         if movable == 0 { return false; }
         let moved = self.chip(c, left, card.bottom() - 38.0, right - left, crate::tr!("到期的顺延", "Move due tasks"), "office-tasks-postpone", false)
             .on_hover_text(crate::tr!("把今天和更早到期、还没做完的 {n} 项挪到明天", "Move {n} due tasks to tomorrow"; n = movable)).clicked();

@@ -14,14 +14,14 @@ const NUM: &str = r"(?:\d{1,2}|[零一二两三四五六七八九十]{1,3})";
 /// 开头的时间说法：日期、时段、钟点都可省略，但至少要有一项。
 static WHEN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"^(?:(?P<rel>今天|明天|后天|大后天|今早|今晚|明早|明晚)|(?P<next>下)?(?:个)?(?:周|星期|礼拜)(?P<wd>[一二三四五六日天])|(?:(?P<mo>\d{{1,2}})月)(?P<md>\d{{1,2}})[日号]?)?\s*(?P<part>凌晨|早上|上午|中午|下午|傍晚|晚上)?\s*(?:(?P<h>\d{{1,2}})[:：](?P<m>\d{{2}})|(?P<ch>{NUM})点(?P<cm>半|一刻|三刻|{NUM}分?)?)?"
+        r"^(?:(?P<rel>今天|明天|后天|大后天|今早|今晚|明早|明晚)|(?P<next>下)?(?:个)?(?:周|星期|礼拜)(?P<wd>[一二三四五六日天])|(?:(?P<mo>\d{{1,2}})月)(?P<md>\d{{1,2}})[日号]?)?\s*(?P<part>凌晨|早上|上午|中午|下午|傍晚|晚上)?\s*(?:(?P<h>\d{{1,2}})[:：](?P<m>\d{{2}})|(?P<ch>{NUM})点(?P<cm>半|一刻|三刻|{NUM}分|\d{{1,2}}|[零一二两三四五六七八九十]{{2,3}}|十)?)?"
     ))
     .unwrap()
 });
 static AFTER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(r"^(?:(?P<half>半)个?小时|(?P<n>\d{{1,3}}|{NUM})(?:(?P<min>分钟)|个?(?P<hour>小时|钟头)))(?:后|之后|以后)")).unwrap()
 });
-static LEAD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:提醒我|记得|的|去|要|，|,)\s*").unwrap());
+static LEAD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:提醒我|记得|，|,)\s*").unwrap());
 
 fn number(text: &str) -> Option<u32> {
     if let Ok(value) = text.parse() { return Some(value); }
@@ -158,6 +158,10 @@ mod tests {
             ("1月3日 续签合同", "续签合同", "01-03 09:00"),
             ("交周报 明天下午三点", "交周报", "12-23 15:00"),
             ("记得明天三点一刻接人", "接人", "12-23 15:15"),
+            ("明天三点一对一沟通", "一对一沟通", "12-23 15:00"),
+            ("明天三点二组例会", "二组例会", "12-23 15:00"),
+            ("明天三点五分要货清单", "要货清单", "12-23 15:05"),
+            ("三点二十 开会", "开会", "12-22 15:20"),
             ("周一 复盘", "复盘", "12-28 09:00"),
         ] {
             assert_eq!(at(text), (title.into(), due.into()), "{text}");
@@ -166,7 +170,7 @@ mod tests {
 
     #[test]
     fn ordinary_text_is_not_mistaken_for_a_time() {
-        for text in ["买三点水", "合同", "整理周报", "25点 开会", "13月40日 检查", "看第 3 点意见", "周边调研"] {
+        for text in ["买三点水", "合同", "整理周报", "25点 开会", "13月40日 检查", "看第 3 点意见", "周边调研", "要货清单", "去年预算", "的士报销"] {
             assert_eq!(at(text), (text.into(), String::new()), "{text}");
         }
     }
