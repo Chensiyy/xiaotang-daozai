@@ -6717,7 +6717,7 @@ impl App {
             .margin(egui::Margin::ZERO)
             .text_color(theme::WHITE)
             .font(theme::font(size::BODY, W::Regular))
-            .hint_text(egui::RichText::new(crate::tr!("回车保存", "Press Enter to save")).color(theme::DIM).font(theme::font(size::BODY, W::Regular)))
+            .hint_text(egui::RichText::new(crate::tr!("回车保存", "Press Enter to save")).color(Color32::from_gray(200)).font(theme::font(size::BODY, W::Regular)))
             .desired_width(rect.width());
         let resp = ui.put(rect, te);
         let first_focus=!self.todo_input_focused;

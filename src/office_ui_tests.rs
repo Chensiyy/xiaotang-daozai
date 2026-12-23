@@ -823,3 +823,83 @@ fn wide_workbench_stays_on_screen_at_the_edges() {
         }
     }
 }
+
+/// 输入框的提示、右边的按键和按钮，在每种皮肤、深浅桌面下，平时、悬停和输入时都要看得清。
+/// 直接量画出来的像素：文字和它底下颜色的对比度不低于 4.5。
+#[test]
+fn input_hints_stay_readable_in_every_skin() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let only = std::env::var("DAOZAI_HINT_SKIN").ok();
+    let dest = std::env::var_os("DAOZAI_OFFICE_PREVIEW_DIR").map(std::path::PathBuf::from);
+    let mut failed = Vec::new();
+    let mut cases: Vec<_> = Skin::ALL.iter().map(|skin| (*skin, false)).collect();
+    // 玻璃外观包：控件换成玻璃片，桌面直接透上来。
+    #[cfg(all(windows, feature = "sdk-material"))]
+    cases.push((Skin::Classic, true));
+    for (skin, glass) in cases {
+        let name = if glass { "material" } else { skin.key() };
+        if only.as_deref().is_some_and(|key| key != name) { continue; }
+        for (page, state, words) in [
+            (OFFICE_PAGE, "idle", vec!["记一条待办", "Ctrl", "空格"]), (OFFICE_PAGE, "hover", vec!["记一条待办", "Ctrl", "空格"]), (OFFICE_PAGE, "typing", vec!["明天下午三点"]),
+            (TODO_PAGE, "idle", vec!["记一条待办", "添加"]), (TODO_PAGE, "hover", vec!["记一条待办"]), (TODO_PAGE, "button", vec!["添加"]), (TODO_PAGE, "typing", vec!["回车保存"]),
+        ] {
+            let mut h = office();
+            h.app.settings.skin = skin;
+            h.app.notice = None;
+            h.app.alerts.clear();
+            h.app.show_page(page);
+            h.app.hold_open = true;
+            if state == "typing" { if page == OFFICE_PAGE { h.app.office_quick(); } else { h.app.adding = true; } }
+            let canvas = h.window();
+            let (w, height) = (canvas.width().ceil(), canvas.height().ceil());
+            let win = Rect::from_min_size(Pos2::ZERO, Vec2::new(w, height));
+            let mut raster = crate::preview_raster::Raster::new((w * 2.0) as usize, (height * 2.0) as usize);
+            let mut output = None;
+            let mut target: Option<Pos2> = None;
+            for frame in 0..75 {
+                h.t += 1.0 / 60.0;
+                #[allow(unused_mut)]
+                let mut env = Env { t: h.t, clock: "09:41:00".into(), today: TODAY.into(), date: "10月28日 周三".into(), cursor: target, ..Default::default() };
+                #[cfg(all(windows, feature = "sdk-material"))]
+                if glass { env.material_active = true; env.material_appearance = crate::material::Appearance { glass_foreground: true, ready: true, ..Default::default() }; }
+                let raw = egui::RawInput { screen_rect: Some(win), time: Some(h.t), focused: true, events: target.map(egui::Event::PointerMoved).into_iter().collect(),
+                    viewports: std::iter::once((egui::ViewportId::ROOT, egui::ViewportInfo { native_pixels_per_point: Some(2.0), ..Default::default() })).collect(), ..Default::default() };
+                let out = h.ctx.run(raw, |ctx| { egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| { h.app.frame(ui, win, &env); }); });
+                raster.update_textures(&out.textures_delta);
+                raster.free_textures(&out.textures_delta);
+                h.shapes = out.shapes.clone();
+                if frame == 50 && matches!(state, "hover" | "button") { target = Some(text_at(&h, words[0])); }
+                output = Some(out);
+            }
+            let output = output.unwrap();
+            let ppp = output.pixels_per_point;
+            let prims = h.ctx.tessellate(output.shapes, ppp);
+            for (desk, shade) in [("dark", [0.08, 0.09, 0.11, 1.0]), ("light", [0.86, 0.88, 0.9, 1.0])] {
+                raster.buf.fill(shade);
+                raster.draw(&prims, ppp);
+                for word in &words {
+                    let rect = h.shapes.iter().rev().find_map(|s| match &s.shape { egui::Shape::Text(t) if t.galley.text().starts_with(word) => Some(t.visual_bounding_rect()), _ => None })
+                        .unwrap_or_else(|| panic!("{name} {page} {state} 缺少 {word}"));
+                    let mut seen = Vec::new();
+                    for y in (rect.top() * ppp) as usize..(rect.bottom() * ppp) as usize { for x in (rect.left() * ppp) as usize..(rect.right() * ppp) as usize {
+                        let p = raster.buf[y * (w * 2.0) as usize + x];
+                        seen.push([p[0].min(1.0), p[1].min(1.0), p[2].min(1.0)]);
+                    } }
+                    // 文字只占一小半，中间那个亮度就是底色。
+                    seen.sort_by(|a, b| crate::glass::rel_luminance(*a).total_cmp(&crate::glass::rel_luminance(*b)));
+                    let ground = seen[seen.len() / 2];
+                    let ratio = crate::glass::contrast(seen[seen.len() / 100], ground).max(crate::glass::contrast(seen[seen.len() * 99 / 100], ground));
+                    println!("{name} {} {state} {desk} {word} {ratio:.1}", if page == OFFICE_PAGE { "工作台" } else { "待办" });
+                    if ratio < 4.5 { failed.push(format!("{name} {page} {state} {desk} {word} {ratio:.1}")); }
+                }
+                if let Some(dest) = dest.as_ref().filter(|_| (state == "hover" || state == "button") && (desk == "light" || !skin.is_lens())) {
+                    std::fs::create_dir_all(dest).unwrap();
+                    let mut rgba = Vec::new();
+                    raster.to_rgba8(&mut rgba);
+                    image::RgbaImage::from_raw((w * 2.0) as u32, (height * 2.0) as u32, rgba).unwrap().save(dest.join(format!("hint-{name}-{page}-{state}.png"))).unwrap();
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "看不清：{failed:#?}");
+}

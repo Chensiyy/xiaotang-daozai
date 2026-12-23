@@ -1341,14 +1341,24 @@ impl App {
         }
 
         let can_add = self.editing.is_none();
+        let clear = glassy || self.effective_skin().is_glass() || self.effective_skin().is_lens();
+        let compose = (!self.adding && can_add).then(|| c.hit(128.0, 34.0, 193.0, 18.0, "todo-compose").on_hover_cursor(egui::CursorIcon::Text));
+        let compose_hover = compose.as_ref().map_or(0.0, |hit| c.hover_t(hit).0);
+        if clear { paint::input_plate(c, egui::Rect::from_min_size(egui::pos2(129.0, 34.0), egui::vec2(192.0, 18.0)), 6.0, true, compose_hover); }
         let button = if can_add { c.clone() } else { c.faded(0.45).ghost() };
         let (add, face) = if glassy {
-            paint::glass_capsule(&button, 326.0, 34.0, 45.0, 18.0, "t-add", 0.16, 0.42)
+            {
+            // 按钮上有字，玻璃下也先垫深色；悬停只加亮描边。
+            let (hit, face) = capsule(&button, 326.0, 34.0, 45.0, 18.0, "t-add", Color32::from_black_alpha(158), Color32::from_black_alpha(190));
+            let (hover, _) = button.hover_t(&hit);
+            face.stroke(326.75, 34.75, 43.5, 16.5, 8.25, 1.0, paint::alpha(Color32::from_gray(200), 0.45 + 0.4 * hover));
+            (hit, face)
+        }
         } else {
             capsule(&button, 326.0, 34.0, 45.0, 18.0, "t-add", theme::BTN, theme::BTN_HOVER)
         };
         face.centered_text(348.5, 43.0, crate::tr!("添加", "Add"), size::SMALL, W::Regular, theme::WHITE, H::Center);
-        let compose = !self.adding && can_add && c.hit(128.0, 34.0, 193.0, 18.0, "todo-compose").clicked();
+        let compose = compose.is_some_and(|hit| hit.clicked());
         if add.clicked() || compose {
             if self.adding {
                 self.save_todo_input();
@@ -1363,7 +1373,7 @@ impl App {
             c.stroke(145.0, 34.0, 176.0, 18.0, 5.0, 1.0, paint::alpha(theme::BLUE, 0.65));
             if c.live { self.todo_input_rect = Some(c.rect(TODO_TITLE_X, 35.0, 168.0, 17.0)); }
         } else {
-            c.centered_text(TODO_TITLE_X, 43.0, crate::tr!("记一条待办…", "Add a task…"), size::BODY, W::Regular, theme::GRAY, H::Left);
+            c.centered_text(TODO_TITLE_X, 43.0, crate::tr!("记一条待办…", "Add a task…"), size::BODY, W::Regular, paint::hint_ink(compose_hover), H::Left);
         }
         c.fill(129.0, 54.0, 241.0, 1.0, 0.0, Color32::from_white_alpha(20));
 
