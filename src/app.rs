@@ -3688,12 +3688,13 @@ impl App {
                 crate::pages::TODO_LIST_RECT.contains(cursor)
             });
         // 手柄拖动独占这一次手势，避免 Esc 同时收起岛或滚轮切走页面。
-        let sorting_shelf = self.shelf_reorder.is_some();
-        if sorting_shelf && (!self.open || !self.shelf_files_shown() || self.drag_hot
+        let sorting_shelf = self.shelf_reorder.is_some() || self.office.dragging();
+        if sorting_shelf && (!self.open || self.shelf_reorder.is_some() && !self.shelf_files_shown() || self.office_drag_lost() || self.drag_hot
             || env.screen_locked || env.fullscreen_hidden || env.cancel_position_drag || island_prompt_pending || plugin_notice_detail
             || ctx.input(|i| i.key_pressed(egui::Key::Escape) || i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(false)))
                 || env.primary_down.is_none() && !i.pointer.primary_released() && !i.pointer.primary_down())) {
             self.cancel_shelf_reorder();
+            self.office.cancel_drag();
             ctx.stop_dragging();
         }
         if !sorting_shelf && !island_prompt_pending && !plugin_notice_detail && (!editing || scrolling_todo_editor) && page_hover && self.open && self.reveal > 0.95 {
@@ -3833,7 +3834,7 @@ impl App {
         let hover_wants_open = (self.open || !self.settings.expand_on_click)
             && (page_hover || self.open && opening_area_hovered) && !self.hover_lock && !self.touch_hover_guard
             && (self.compact_notices() || self.notice.is_none() || self.open);
-        let want = plugin_notice_detail || self.hold_open || self.hotkey_waiting_for_mouse || hover_wants_open || self.open && on_notice || (self.open && self.t<self.forced_open_until) || (self.open && self.t<self.touch_hold_until) || self.drag_hot || plugin_drop_hovered || volume_dragging || time_dragging || self.shelf_reorder.is_some() || (self.is_editing() && self.open);
+        let want = plugin_notice_detail || self.hold_open || self.hotkey_waiting_for_mouse || hover_wants_open || self.open && on_notice || (self.open && self.t<self.forced_open_until) || (self.open && self.t<self.touch_hold_until) || self.drag_hot || plugin_drop_hovered || volume_dragging || time_dragging || self.shelf_reorder.is_some() || self.office.dragging() || (self.is_editing() && self.open);
         #[cfg(feature="sdk-js")]
         let want = {
             if crate::plugin_status_ui::plugin_actions_blocked(env) || plugin_notice_detail {
@@ -5202,7 +5203,7 @@ impl App {
     pub fn dragging_position(&self)->bool {self.position_drag.is_some()}
 
     /// 岛体不抢键盘焦点，拖动期间仍需接收系统的 Esc 和松手状态。
-    pub fn needs_drag_input(&self)->bool {self.dragging_position() || self.shelf_reorder.is_some()}
+    pub fn needs_drag_input(&self)->bool {self.dragging_position() || self.shelf_reorder.is_some() || self.office.dragging()}
 
     /// 拖动中和落位期间窗口使用的位置（-1 … 1，不取整）；其余时候就是保存的位置。
     pub fn placement_offset(&self)->f32 {

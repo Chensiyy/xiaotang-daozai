@@ -785,7 +785,7 @@ fn timeline_gap_opens_a_prefilled_event() {
     let body = h.app.settings.office_size.body();
     let track = (body.left() + 16.0, body.right() - 14.0);
     // 9 点到 18 点，12:10 落在 12:00 这一格。
-    let at = at_page(&h, track.0 + (track.1 - track.0) * (3.0 + 1.0 / 6.0) / 9.0, body.top() + 92.0);
+    let at = at_page(&h, track.0 + (track.1 - track.0) * (3.0 + 1.0 / 6.0) / 9.0, body.top() + 74.0);
     h.cursor = Some(at);
     for _ in 0..10 { h.frame(vec![egui::Event::PointerMoved(at)]); }
     shot(&mut h, "timeline-gap", "09:41");
@@ -795,10 +795,146 @@ fn timeline_gap_opens_a_prefilled_event() {
     h.app.cancel_edit();
     settle(&mut h);
     // 点已有的安排，到日程分栏里看它。
-    let at = at_page(&h, track.0 + (track.1 - track.0) * 5.5 / 9.0, body.top() + 92.0);
+    let at = at_page(&h, track.0 + (track.1 - track.0) * 5.5 / 9.0, body.top() + 74.0);
     h.click(at);
     settle(&mut h);
     assert_eq!(h.app.office.tab, Tab::Calendar);
+}
+
+fn press(pressed: bool, pos: Pos2) -> egui::Event { egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() } }
+/// 今天时间轴上的一个钟点（9 点到 18 点），`lower` 时在待办那一行。
+fn on_axis(h: &H, clock: f32, lower: bool) -> Pos2 {
+    let body = h.app.settings.office_size.body();
+    let (left, right) = (body.left() + 16.0, body.right() - 14.0);
+    at_page(h, left + (right - left) * (clock - 9.0) / 9.0, body.top() + if lower { 99.0 } else { 74.0 })
+}
+fn hold(h: &mut H, from: Pos2, to: Pos2) {
+    h.cursor = Some(from);
+    h.frame(vec![egui::Event::PointerMoved(from)]);
+    h.frame(vec![press(true, from)]);
+    for step in 1..=12 {
+        let at = from + (to - from) * (step as f32 / 12.0);
+        h.cursor = Some(at);
+        h.frame(vec![egui::Event::PointerMoved(at)]);
+    }
+}
+fn drag(h: &mut H, from: Pos2, to: Pos2) { hold(h, from, to); h.frame(vec![press(false, to)]); settle(h); }
+fn due(h: &H, text: &str) -> Option<String> { h.app.todos.items.iter().find(|item| item.text == text).unwrap().due.clone() }
+
+/// 待办拖到时间轴只改自己的提醒时间，同一时间可以放好几件，拖回来取消。
+#[test]
+fn tasks_drag_onto_the_timeline_and_back() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = office();
+    open(&mut h);
+    let count = h.app.todos.items.len();
+    let from = text_at(&h, "预订周五会议室");
+    let to = on_axis(&h, 13.1, false);
+    hold(&mut h, from, to);
+    assert!(h.app.office.dragging() && shown(&h, "13:00"), "拿着时写明会放到几点");
+    shot(&mut h, "drag-task", "09:41");
+    h.frame(vec![press(false, to)]);
+    settle(&mut h);
+    assert_eq!(due(&h, "预订周五会议室").as_deref(), Some("2026-10-28 13:00"));
+    assert!(h.app.open && !h.app.office.dragging() && h.app.task_dialog.is_none(), "松手不会顺带点开");
+
+    // 再放两件到同一个时间，合成一个数字。
+    for text in ["更新产品路线图", "报销差旅"] {
+        h.app.todos.items.sort_by_key(|item| item.text != text);
+        settle(&mut h);
+        let from = text_at(&h, text);
+        drag(&mut h, from, to);
+        assert_eq!(due(&h, text).as_deref(), Some("2026-10-28 13:00"));
+    }
+    assert_eq!(h.app.todos.items.len(), count, "没有多出重复的待办");
+    assert!(shown(&h, "3"));
+    shot(&mut h, "drag-same-time", "09:41");
+
+    // 整组挪到 15 点，再拖回待办栏取消时间。
+    let (from, to) = (on_axis(&h, 13.2, true), on_axis(&h, 15.1, true));
+    drag(&mut h, from, to);
+    assert_eq!(due(&h, "报销差旅").as_deref(), Some("2026-10-28 15:00"));
+    let back = at_page(&h, 200.0, 300.0);
+    drag(&mut h, to, back);
+    assert!(["预订周五会议室", "更新产品路线图", "报销差旅"].iter().all(|text| due(&h, text).is_none()));
+
+    // 已经过去的时间放不下；松在别处或按 Esc 都不变。
+    let from = text_at(&h, "报销差旅");
+    let past = on_axis(&h, 9.1, false);
+    drag(&mut h, from, past);
+    let aside = at_page(&h, 560.0, 330.0);
+    drag(&mut h, from, aside);
+    hold(&mut h, from, to);
+    h.frame(vec![key(egui::Key::Escape)]);
+    assert!(!h.app.office.dragging() && h.app.open);
+    h.frame(vec![press(false, to)]);
+    settle(&mut h);
+    assert_eq!(due(&h, "报销差旅"), None);
+    // 每周重复的只换时间，日子不变。
+    h.app.todos.items.sort_by_key(|item| item.text != "报销差旅");
+    h.app.todos.items[0].repeat = crate::model::REPEAT_WORKDAYS;
+    settle(&mut h);
+    drag(&mut h, from, to);
+    let item = h.app.todos.items.iter().find(|item| item.text == "报销差旅").unwrap();
+    assert!(item.repeat == crate::model::REPEAT_WORKDAYS && item.reminder_text().unwrap().ends_with("15:00"), "{item:?}");
+}
+
+/// 稍后里的日程本来就在时间轴上，拖动是改期；账号同步来的不能改。
+#[test]
+fn later_events_drag_to_reschedule() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = office();
+    open(&mut h);
+    let count = h.app.calendar.local.len();
+    let span = |h: &H, uid: &str| { let event = &h.app.calendar.local.iter().find(|entry| entry.event.uid == uid).unwrap().event; (event.start, event.end.unwrap()) };
+    // 从「稍后」栏拖，时长不变。
+    let from = h.shapes.iter().rev().find_map(|s| match &s.shape { egui::Shape::Text(t) if t.galley.text().starts_with("排期对") && t.visual_bounding_rect().top() > 200.0 => Some(t.visual_bounding_rect().center()), _ => None }).expect("稍后里的排期对齐");
+    let to = on_axis(&h, 14.1, false);
+    hold(&mut h, from, to);
+    shot(&mut h, "drag-later", "09:41");
+    h.frame(vec![press(false, to)]);
+    settle(&mut h);
+    assert_eq!(span(&h, "排期对齐"), (at(TODAY, "14:00"), at(TODAY, "14:40")));
+    assert_eq!(h.app.calendar.local.len(), count);
+    // 14 点再叠一场，三场同时也分得开。
+    let from = on_axis(&h, 17.2, false);
+    drag(&mut h, from, to);
+    assert_eq!(span(&h, "周报整理"), (at(TODAY, "14:00"), at(TODAY, "14:30")));
+    shot(&mut h, "drag-three-events", "09:41");
+    // 稍微抖一下不会改时间。
+    let from = on_axis(&h, 9.9, false);
+    drag(&mut h, from, from + Vec2::new(8.0, 0.0));
+    assert_eq!(span(&h, "产品方案评审").0, at(TODAY, "09:30"));
+    // 同步来的只说明原因，不改也不另存一份。
+    h.app.calendar.events = vec![event("同步例会", TODAY, "12:00", "13:00", None).event];
+    settle(&mut h);
+    let from = on_axis(&h, 12.5, false);
+    let to = on_axis(&h, 16.1, false);
+    hold(&mut h, from, to);
+    assert!(!h.app.office.dragging() && h.app.toast.as_ref().is_some_and(|(text, _)| text.contains("同步")));
+    h.frame(vec![press(false, to)]);
+    settle(&mut h);
+    assert!(h.app.calendar.events[0].start == at(TODAY, "12:00") && h.app.calendar.local.len() == count);
+}
+
+/// 消息拖上去变成一条到点提醒的待办，再拖一次只挪时间。
+#[test]
+fn messages_drag_into_timed_tasks() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = office();
+    h.app.settings.wechat_notifications = true;
+    h.app.pending_messengers = vec![crate::app::Unread::of(crate::app::Messenger::Wechat)];
+    open(&mut h);
+    let count = h.app.todos.items.len();
+    for clock in [13.1, 15.6] {
+        let from = text_at(&h, "有新消息");
+        let to = on_axis(&h, clock, false);
+        drag(&mut h, from, to);
+    }
+    assert_eq!(h.app.todos.items.len(), count + 1);
+    assert_eq!(due(&h, "回复微信消息").as_deref(), Some("2026-10-28 15:30"));
+    assert_eq!(h.app.pending_messengers.len(), 1, "原消息不动");
+    shot(&mut h, "drag-message", "09:41");
 }
 
 /// 岛体放在屏幕最边上时，工作台自己收回屏幕内。
