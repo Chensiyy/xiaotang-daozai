@@ -1039,6 +1039,8 @@ pub struct TodoItem {
     /// 每周重复：当天已提醒的日期，第二天自动重新提醒。
     pub reminded_on: Option<String>,
     pub request_id: Option<String>,
+    /// 工作台生成的消息标识，不保存邮箱账号或消息正文。
+    pub message_id: Option<u128>,
     /// 从截图确认的待办保留原图位置，不复制图像。
     pub source_image: Option<PathBuf>,
 }
@@ -1165,6 +1167,8 @@ impl TodoList {
                     });
                 let (request_id, flag) = flag.strip_prefix("@mcp:").and_then(|rest| rest.split_once(':'))
                     .map_or((None, flag), |(id, flag)| (Some(id.to_owned()), flag));
+                let (message_id, flag) = flag.strip_prefix("@msg:").and_then(|rest| rest.split_once(':'))
+                    .map_or((None, flag), |(id, flag)| (u128::from_str_radix(id, 16).ok(), flag));
                 let plain_flag = flag.strip_prefix("@plain:");
                 let flag = plain_flag.unwrap_or(flag);
                 let when = parts.next().unwrap_or("-");
@@ -1190,6 +1194,7 @@ impl TodoList {
                     reminded_on: (repeat != 0 && reminded_field.len() == 10).then_some(reminded_field),
                     done_on: done.then(|| when.to_string()),
                     request_id,
+                    message_id,
                     source_image,
                 });
             }
@@ -1223,6 +1228,10 @@ impl TodoList {
                     Some(due) => format!("{state}|@due:{due}|{reminded}|{text}\n"),
                     None if text.trim_start().starts_with("@due:") => format!("@plain:{state}|{text}\n"),
                     None => format!("{state}|{text}\n"),
+                };
+                let line = match i.message_id {
+                    Some(id) => format!("@msg:{id:032x}:{line}"),
+                    None => line,
                 };
                 let line = match &i.request_id {
                     Some(id) => format!("@mcp:{id}:{line}"),

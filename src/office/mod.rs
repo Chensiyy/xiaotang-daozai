@@ -100,6 +100,8 @@ pub(crate) struct State {
     /// 正拿在手上、准备放到时间轴的内容，以及松手会落到的时间。
     pub drag: Option<drag::Drag>,
     aim: Option<drag::Aim>,
+    /// 聊天未读和演示回顾没有固定编号，只在本批消息还在时复用待办。
+    message_tasks: std::collections::HashMap<drag::Message, u128>,
 }
 
 fn private_message(alert: &Alert) -> bool {
@@ -244,6 +246,11 @@ impl App {
     pub(crate) fn tick_office(&mut self, env: &Env) {
         if self.page != OFFICE_PAGE || !self.open && self.progress() < 0.03 { self.office.view = None; }
         if !self.open && self.office.typing { self.office_stop_typing(); }
+        self.office.message_tasks.retain(|source, _| match source {
+            drag::Message::Chat(unread) => self.pending_messengers.contains(unread),
+            drag::Message::Recap(count) => self.office.missed.len() == *count,
+            drag::Message::Mail(..) => false,
+        });
         if !self.office_on() {
             self.office.manual = false;
             self.office.missed.clear();

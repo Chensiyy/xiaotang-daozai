@@ -1,5 +1,5 @@
 //! 工作台的五个分栏。每个分栏都带上原功能页的全部操作，日程直接使用原页面。
-use super::drag::Cargo;
+use super::drag::{Cargo, Message};
 use super::*;
 
 const GAP: f32 = 8.0;
@@ -149,7 +149,7 @@ impl App {
             }
         }
         self.draw_messages(c, messages, cmds);
-        self.office_drag_end(c, env, body, tasks, pointer);
+        self.office_drag_end(c, body, tasks, pointer);
     }
 
     /// 两行摘要：上面是内容，下面是时间或来源，左边一道颜色。
@@ -158,7 +158,7 @@ impl App {
         let (x, y, w) = (list.left() - 6.0, list.top() + index as f32 * 36.0, list.width() + 12.0);
         let hint = if cargo.is_some() && self.module_on(CALENDAR_PAGE) { format!("\n{hint}") } else { String::new() };
         let hit = c.hit_drag(x, y, w, 35.0, id).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("{title}\n{note}{hint}"));
-        if let Some(cargo) = cargo { self.office_grab(c, &hit, cargo, false, 0); }
+        if let Some(cargo) = cargo { self.office_grab(c, &hit, cargo, None); }
         let (hover, _) = c.hover_t(&hit);
         c.fill(x, y, w, 34.0, 8.0, Color32::from_white_alpha((hover * 18.0) as u8));
         c.fill(list.left(), y + 5.0, 3.0, 24.0, 1.5, paint::alpha(accent, 0.85));
@@ -217,7 +217,7 @@ impl App {
         events.sort_by_key(|event| (event.start, event.end));
         let todos = self.timed_todos(&env.today, midnight);
         let hour = |at: i64| (at - midnight) as f32 / 3600.0;
-        let finish = |event: &Meeting| event.end.unwrap_or(event.start + SLOT).max(event.start + 900);
+        let finish = |event: &Meeting| event.end.unwrap_or(event.start + SLOT);
         // 平时显示 9 点到 18 点，有更早更晚的安排或时间不早时跟着放宽，现在之后至少留两小时。
         let first = events.iter().map(|event| hour(event.start)).chain(todos.iter().map(|&(at, _)| hour(at))).fold(hour(now).min(9.0), f32::min).clamp(0.0, 23.0).floor();
         let last = events.iter().map(|event| hour(finish(event))).chain(todos.iter().map(|&(at, _)| hour(at + SLOT))).fold((hour(now) + 2.0).max(18.0), f32::max).clamp(first + 1.0, 24.0).ceil();
@@ -247,13 +247,16 @@ impl App {
             c.fill(from, lane.top(), to - from, band, 7.0, Color32::from_white_alpha(26));
             paint::plus(c, (from + to) / 2.0, lane.top() + band / 2.0, 5.0, theme::WHITE, Color32::BLACK);
         }
+        let time_at = |x: f32| {
+            let share = ((x - lane.left()) / lane.width()).clamp(0.0, 1.0);
+            midnight + ((first + share * (last - first)) * 3600.0) as i64
+        };
+        let pressed = c.ui.input(|input| input.pointer.press_origin()).map(|pos| time_at(c.to_local(pos).x));
         // 拿着东西时整条亮起，对着的时间再亮一格。
         if let Some(p) = held {
             c.stroke(lane.left(), lane.top(), lane.width(), lane.height(), 8.0, 1.0, Color32::from_white_alpha(80));
             if area.expand2(Vec2::new(12.0, 7.0)).contains(p) {
-                let share = ((p.x - lane.left()) / lane.width()).clamp(0.0, 1.0);
-                let pointed = midnight + ((first + share * (last - first)) * 3600.0) as i64;
-                self.office.aim = self.office_take_aim(pointed, midnight, first, last, now);
+                self.office.aim = self.office_take_aim(time_at(p.x), midnight, first, last, now);
             }
         }
         // 时间重叠的分成几排，最多三排。
@@ -279,11 +282,9 @@ impl App {
             let hit = c.hit_drag(x, y, w, height, ("office-block", index)).on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text(format!("{}\n{} – {}", event.title, clock_text(event.start), clock_text(finish(event))));
             if hit.drag_started() {
-                let from = c.ui.input(|input| input.pointer.press_origin()).map_or(x, |pos| c.to_local(pos).x);
-                let grab = ((from - x_of(event.start)) / lane.width() * (last - first) * 3600.0) as i64;
-                self.office_grab(c, &hit, Cargo::Event(event.clone()), true, grab.max(1));
+                self.office_grab(c, &hit, Cargo::Event(event.clone()), Some((event.start, pressed.unwrap_or(event.start))));
             }
-            let c = &if self.office.drag.as_ref().is_some_and(|drag| drag.placed && drag.cargo == Cargo::Event(event.clone())) { c.faded(0.35) } else { c.clone() };
+            let c = &if self.office.drag.as_ref().is_some_and(|drag| drag.anchor.is_some() && matches!(&drag.cargo, Cargo::Event(held) if held == event)) { c.faded(0.35) } else { c.clone() };
             let (hover, _) = c.hover_t(&hit);
             let accent = Tab::Calendar.accent();
             let base = if ended { Color32::from_gray(70) } else if running { accent } else { paint::mix(Color32::from_rgb(28, 40, 58), accent, 0.38) };
@@ -295,7 +296,7 @@ impl App {
             }
             if hit.clicked() { chosen = Some(event.clone()); }
         }
-        let opened = self.draw_timeline_todos(c, lane, &todos, &x_of);
+        let opened = self.draw_timeline_todos(c, lane, &todos, &x_of, pressed);
         if let Some(aim) = self.office.aim {
             let (from, to) = (x_of(aim.at), x_of(aim.at + aim.length));
             let tone = if aim.past { WARN } else { theme::WHITE };
@@ -315,7 +316,7 @@ impl App {
     }
 
     /// 时间轴最下面一行的待办：右边有空就写名字，挤在一起的合成一个数字。返回点中的待办。
-    fn draw_timeline_todos(&mut self, c: &Card, lane: Rect, todos: &[(i64, usize)], x_of: &impl Fn(i64) -> f32) -> Option<Vec<usize>> {
+    fn draw_timeline_todos(&mut self, c: &Card, lane: Rect, todos: &[(i64, usize)], x_of: &impl Fn(i64) -> f32, pressed: Option<i64>) -> Option<Vec<usize>> {
         const LEAST: f32 = 22.0;
         let mut chips: Vec<(f32, Vec<(i64, usize)>)> = Vec::new();
         for &(at, index) in todos {
@@ -336,15 +337,19 @@ impl App {
             let text = list.len() > 1 || room >= 48.0;
             let w = if text { (c.text_w(&label, 10.5, W::Regular) + 21.0).max(LEAST).min(room.max(LEAST)) } else { LEAST };
             let tip: Vec<_> = list.iter().map(|&(at, index)| format!("{} {}", clock_text(at), self.todos.items[index].text)).collect();
+            let start = list[0].0;
+            let hint = if list.iter().any(|&(at, index)| at != start || self.todos.items[index].is_repeating()) {
+                crate::tr!("可以拖着改时间", "Drag to change the time")
+            } else { crate::tr!("可以拖着改时间，拖回待办栏取消时间", "Drag to change the time, or back to Tasks to remove it") };
             let hit = c.hit_drag(*x, y, w, CHIP, ("office-timed-todo", place)).on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(format!("{}\n{}", tip.join("\n"), crate::tr!("可以拖着改时间，拖回待办栏取消时间", "Drag to change the time, or back to Tasks to remove it")));
-            let cargo = Cargo::Todos(list.iter().map(|&(_, index)| (index, self.todos.items[index].text.clone())).collect());
+                .on_hover_text(format!("{}\n{hint}", tip.join("\n")));
+            let cargo = Cargo::Todos(list.iter().map(|&(at, index)| (index, self.todos.items[index].text.clone(), at - start)).collect());
             let (hover, _) = c.hover_t(&hit);
-            let c = &if self.office.drag.as_ref().is_some_and(|drag| drag.placed && drag.cargo == cargo) { c.faded(0.35) } else { c.clone() };
+            let c = &if self.office.drag.as_ref().is_some_and(|drag| drag.anchor.is_some() && drag.cargo == cargo) { c.faded(0.35) } else { c.clone() };
             c.fill(*x, y, w, CHIP, 5.0, paint::mix(paint::mix(Color32::from_rgb(24, 40, 32), green, 0.3), theme::WHITE, hover * 0.14));
             c.ring_centered(x + 8.5, mid, 3.4, 1.2, green);
             if text { self.text(c, x + 15.5, mid, &label, 10.5, theme::WHITE, H::Left); }
-            self.office_grab(c, &hit, cargo, true, 0);
+            self.office_grab(c, &hit, cargo, Some((start, pressed.unwrap_or(start))));
             if hit.clicked() { opened = Some(list.iter().map(|&(_, index)| index).collect()); }
         }
         opened
@@ -373,20 +378,24 @@ impl App {
         }
         let mut row = 0;
         let tasks = self.module_on(TODO_PAGE);
-        let note_of = |text: String| tasks.then(|| Cargo::Note(text.split_whitespace().collect::<Vec<_>>().join(" ")));
+        let note_of = |source, text: String| tasks.then(|| Cargo::Note(source, text.split_whitespace().collect::<Vec<_>>().join(" ")));
         let hint = crate::tr!("拖到时间轴，到点提醒处理", "Drag to the timeline for a reminder");
         if held > 0 {
-            if self.short_row(c, list, 0, MESSAGE, &crate::tr!("{held} 条消息", "{held} messages"; held = held), crate::tr!("演示期间收着的", "Held while presenting"), hint, note_of(crate::tr!("查看收着的 {held} 条消息", "Review {held} held messages"; held = held)), "office-missed") { self.office_open(View::Recap); return; }
+            if self.short_row(c, list, 0, MESSAGE, &crate::tr!("{held} 条消息", "{held} messages"; held = held), crate::tr!("演示期间收着的", "Held while presenting"), hint, note_of(Message::Recap(held), crate::tr!("查看收着的 {held} 条消息", "Review {held} held messages"; held = held)), "office-missed") { self.office_open(View::Recap); return; }
             row += 1;
         }
         let chats: Vec<_> = self.pending_messengers.iter().take(rows - row).cloned().collect();
         for unread in chats {
-            if self.short_row(c, list, row, MESSAGE, unread.source.name(), crate::tr!("有新消息", "New messages"), hint, note_of(crate::tr!("回复{name}消息", "Reply on {name}"; name = unread.source.name())), ("office-chat", row)) { cmds.push(Cmd::ViewMessenger(unread)); return; }
+            if self.short_row(c, list, row, MESSAGE, unread.source.name(), crate::tr!("有新消息", "New messages"), hint, note_of(Message::Chat(unread), crate::tr!("回复{name}消息", "Reply on {name}"; name = unread.source.name())), ("office-chat", row)) { cmds.push(Cmd::ViewMessenger(unread)); return; }
             row += 1;
         }
-        let mails: Vec<_> = if self.mail_active() { self.mail.recent.iter().take(rows - row).map(|mail| self.display_mail(mail)).collect() } else { Vec::new() };
-        for mail in mails {
-            if self.short_row(c, list, row, MESSAGE, &mail.subject, &mail.from, hint, note_of(crate::tr!("回复邮件：{subject}（{from}）", "Reply to: {subject} ({from})"; subject = mail.subject, from = mail.from)), ("office-mail", row)) { self.show_page(MAIL_PAGE); self.mail.open_uid = Some((mail.account, mail.uid)); return; }
+        let mails: Vec<_> = if self.mail_active() { self.mail.recent.iter().take(rows - row).map(|mail| (self.display_mail(mail), mail.code.is_some())).collect() } else { Vec::new() };
+        for (mail, has_code) in mails {
+            // 临时显示的验证码也不能被拖动浮层或待办保存。
+            let text = if has_code { crate::tr!("查看验证码邮件", "Review verification email").to_owned() }
+                else { crate::tr!("回复邮件：{subject}（{from}）", "Reply to: {subject} ({from})"; subject = mail.subject, from = mail.from) };
+            let cargo = note_of(Message::Mail(mail.account.clone(), mail.uid), text);
+            if self.short_row(c, list, row, MESSAGE, &mail.subject, &mail.from, hint, cargo, ("office-mail", row)) { self.show_page(MAIL_PAGE); self.mail.open_uid = Some((mail.account, mail.uid)); return; }
             row += 1;
         }
         if row == 0 { note(self, crate::tr!("没有新消息", "No new messages")); }
@@ -400,11 +409,11 @@ impl App {
         let (done, today) = (item.done_for(&env.today), item.scheduled_on(&env.today));
         let ink = if today { c.clone() } else { c.faded(0.5) };
         let row = c.hit_drag(x - 8.0, y, area.width() + 16.0, h, ("office-todo", index));
-        if !full { self.office_grab(c, &row, Cargo::Todos(vec![(index, item.text.clone())]), false, 0); }
+        if !full { self.office_grab(c, &row, Cargo::Todos(vec![(index, item.text.clone(), 0)]), None); }
         let (hover, _) = c.hover_t(&row);
         c.fill(x - 8.0, y + 1.0, area.width() + 16.0, h - 2.0, 9.0, Color32::from_white_alpha((hover * 16.0) as u8));
         let repeat = if item.is_repeating() { format!("\n{}{}", crate::model::repeat_label(item.repeat), if today { "" } else { crate::tr!(" · 今天不用做", " · Not due today") }) } else { String::new() };
-        let row = row.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(if full { crate::tr!("{text}{repeat}\n点击修改，右键更多", "{text}{repeat}\nClick to edit, right-click for more"; text = item.text, repeat = repeat) }
+        let row = row.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(if full || !self.module_on(CALENDAR_PAGE) { crate::tr!("{text}{repeat}\n点击修改，右键更多", "{text}{repeat}\nClick to edit, right-click for more"; text = item.text, repeat = repeat) }
             else { crate::tr!("{text}{repeat}\n点击修改，右键更多，拖到时间轴定时间", "{text}{repeat}\nClick to edit, right-click for more, drag to the timeline to set a time"; text = item.text, repeat = repeat) });
         let check = c.hit(x - 8.0, y, 30.0, h, ("office-check", index)).on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(if done { crate::tr!("取消完成", "Mark incomplete") } else { crate::tr!("标为完成", "Mark done") });

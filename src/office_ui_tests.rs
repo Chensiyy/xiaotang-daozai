@@ -935,6 +935,152 @@ fn messages_drag_into_timed_tasks() {
     assert_eq!(due(&h, "回复微信消息").as_deref(), Some("2026-10-28 15:30"));
     assert_eq!(h.app.pending_messengers.len(), 1, "原消息不动");
     shot(&mut h, "drag-message", "09:41");
+
+    // 同一账号看完消息后，下一次未读不能挪走之前的提醒。
+    let unread = h.app.pending_messengers.pop().unwrap();
+    h.frame(vec![]);
+    h.app.pending_messengers.push(unread);
+    settle(&mut h);
+    let (from, to) = (text_at(&h, "有新消息"), on_axis(&h, 16.1, false));
+    drag(&mut h, from, to);
+    assert_eq!(h.app.todos.items.len(), count + 2);
+    assert_eq!(h.app.todos.items[1].due.as_deref(), Some("2026-10-28 15:30"));
+}
+
+fn office_with_mail(mail: crate::mail::Item) -> H {
+    let mut h = office();
+    h.app.settings.visible_pages[crate::app::MAIL_PAGE] = true;
+    h.app.settings.mail_enabled = true;
+    h.app.mail.privacy.observe(&mail, true, h.t, chrono::Utc::now().timestamp());
+    h.app.mail.recent = vec![mail];
+    open(&mut h);
+    h
+}
+
+#[test]
+fn verification_mail_drag_never_retains_the_code() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mail = mail_code_banner_item(7);
+    let mut h = office_with_mail(mail.clone());
+    assert!(!h.app.mail_code_hidden(&mail));
+    let count = h.app.todos.items.len();
+    // 分别在验证码可见、拖动中超时、已隐藏时放下同一封邮件。
+    for (hour, expire) in [(13.1, false), (14.1, true), (15.1, false)] {
+        let (from, to) = (text_at(&h, "登录验证码"), on_axis(&h, hour, false));
+        hold(&mut h, from, to);
+        assert!(h.app.office.dragging() && shown(&h, "查看验证码邮件"));
+        if expire { h.t += 301.0; h.frame(vec![]); }
+        if hour > 14.0 { assert!(h.app.mail_code_hidden(&mail) && !shown(&h, "482731")); }
+        h.frame(vec![press(false, to)]);
+        settle(&mut h);
+        h.app.todos = crate::model::TodoList::load();
+        assert_eq!(h.app.todos.items.len(), count + 1);
+        let stored = h.app.todos.serialize();
+        assert!(!stored.contains("482731") && !stored.contains(&mail.account));
+    }
+    assert_eq!(due(&h, "查看验证码邮件").as_deref(), Some("2026-10-28 15:00"));
+}
+
+#[test]
+fn protected_or_disabled_messages_cancel_before_release() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    for disabled in [None, Some(OFFICE_PAGE), Some(TODO_PAGE), Some(CALENDAR_PAGE), Some(crate::app::MAIL_PAGE)] {
+        let mail = crate::mail::Item { code: None, subject: "保密合同".into(), from: "同事".into(), ..mail_code_banner_item(8) };
+        let mut h = office_with_mail(mail);
+        let original = h.app.todos.serialize();
+        h.app.todos.try_save().unwrap();
+        let (from, to) = (text_at(&h, "保密合同"), on_axis(&h, 13.1, false));
+        hold(&mut h, from, to);
+        assert!(h.app.office.dragging());
+        if let Some(page) = disabled {
+            h.app.settings.visible_pages[page] = false;
+        } else {
+            h.app.settings.office_auto_protect = true;
+            h.app.office.call.store(true, std::sync::atomic::Ordering::Relaxed);
+            h.frame(vec![]);
+            assert!(h.app.office_protecting() && !shown(&h, "保密合同"));
+        }
+        h.frame(vec![press(false, to)]);
+        assert!(!h.app.office.dragging());
+        assert_eq!(h.app.todos.serialize(), original);
+        assert_eq!(crate::model::TodoList::load().serialize(), original);
+    }
+}
+
+#[test]
+fn mail_tasks_match_the_account_and_uid_after_reload() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = office_with_mail(crate::mail::Item { code: None, subject: "项目周报".into(), from: "项目组".into(), ..mail_code_banner_item(9) });
+    for (account, uid, hour) in [("a", 9, 12.1), ("a", 9, 13.1), ("b", 9, 14.1), ("b", 10, 15.1)] {
+        h.app.mail.recent[0].account = account.into();
+        h.app.mail.recent[0].uid = uid;
+        settle(&mut h);
+        let (from, to) = (text_at(&h, "项目周报"), on_axis(&h, hour, false));
+        drag(&mut h, from, to);
+        h.app.todos = crate::model::TodoList::load();
+    }
+    let times: Vec<_> = h.app.todos.items.iter().filter(|t| t.text.contains("项目周报")).map(|t| t.due.as_deref().unwrap()).collect();
+    assert_eq!(times, ["2026-10-28 15:00", "2026-10-28 14:00", "2026-10-28 13:00"]);
+}
+
+#[test]
+fn dragging_in_the_current_slot_schedules_a_future_reminder() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = office();
+    h.app.settings.wechat_notifications = true;
+    h.app.pending_messengers.push(crate::app::Unread::of(crate::app::Messenger::Wechat));
+    h.app.todos.items.push(todo("回复微信消息", Some("2026-11-06 10:05")));
+    open(&mut h);
+    for title in ["有新消息", "预订周五会议室"] {
+        let (from, to) = (text_at(&h, title), on_axis(&h, 9.92, false));
+        hold(&mut h, from, to);
+        assert!(h.app.office.dragging() && shown(&h, "10:00"));
+        h.frame(vec![press(false, to)]);
+        settle(&mut h);
+    }
+    let saved = crate::model::TodoList::load();
+    for name in ["回复微信消息", "预订周五会议室"] {
+        let item = saved.items.iter().find(|i| i.text == name).unwrap();
+        assert_eq!(item.due.as_deref(), Some("2026-10-28 10:00"));
+        assert!(!item.reminder_due("2026-10-28 09:59") && item.reminder_due("2026-10-28 10:00"));
+    }
+    assert_eq!(saved.items.last().unwrap().due.as_deref(), Some("2026-11-06 10:05"), "同名手写待办不动");
+}
+
+#[test]
+fn short_events_keep_their_exact_duration_link_and_reminder() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = office();
+    let mut short = event("五分钟会", TODAY, "10:20", "10:25", Some("https://zoom.us/j/123456789"));
+    short.reminder = Some(5);
+    h.app.calendar.local[2] = short;
+    open(&mut h);
+    let (from, to) = (text_at(&h, "五分钟会"), on_axis(&h, 13.1, false));
+    drag(&mut h, from, to);
+    let moved = crate::local_calendar::load().unwrap().into_iter().find(|e| e.event.uid == "五分钟会").unwrap();
+    assert_eq!(moved.event, event("五分钟会", TODAY, "13:00", "13:05", Some("https://zoom.us/j/123456789")).event);
+    assert_eq!(moved.reminder, Some(5));
+}
+
+#[test]
+fn timed_tasks_keep_their_grab_point_and_spacing() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = office();
+    h.app.todos.items.push(todo("出门", Some("2026-10-28 13:00")));
+    h.app.todos.items.push(todo("打卡", Some("2026-10-28 13:05")));
+    open(&mut h);
+    let from = on_axis(&h, 12.1, true);
+    let to = from - Vec2::new(0.0, 16.0);
+    hold(&mut h, from, to);
+    assert!(h.app.office.dragging());
+    h.frame(vec![press(false, to)]);
+    settle(&mut h);
+    assert_eq!(due(&h, "交三季度预算表").as_deref(), Some("2026-10-28 11:30"));
+    let (from, to) = (on_axis(&h, 13.08, true), on_axis(&h, 14.08, true));
+    drag(&mut h, from, to);
+    h.app.todos = crate::model::TodoList::load();
+    assert_eq!(due(&h, "出门").as_deref(), Some("2026-10-28 14:00"));
+    assert_eq!(due(&h, "打卡").as_deref(), Some("2026-10-28 14:05"));
 }
 
 /// 岛体放在屏幕最边上时，工作台自己收回屏幕内。
