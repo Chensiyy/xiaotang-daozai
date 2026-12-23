@@ -728,7 +728,7 @@ fn workbench_tasks_keep_sorting_reminders_and_delete() {
 }
 
 #[test]
-fn rain_keeps_the_screen_pace_even_when_collapsed() {
+fn collapsed_rain_follows_screen_pace_only_when_motion_is_enabled() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut h = office();
     h.app.settings.skin = Skin::Rain;
@@ -736,11 +736,14 @@ fn rain_keeps_the_screen_pace_even_when_collapsed() {
     h.app.alerts.clear();
     settle(&mut h);
     assert!(!h.app.open);
-    let env = Env { t: h.t + 0.01, clock: "09:41:00".into(), today: TODAY.into(), interaction_interval: std::time::Duration::from_secs_f64(1.0 / 60.0), ..Default::default() };
-    let mut pace = None;
-    let _ = h.ctx.run(Default::default(), |ctx| { egui::CentralPanel::default().show(ctx, |ui| { let out = h.app.frame(ui, Rect::from_min_size(Pos2::ZERO, Vec2::new(WIN_W, WIN_H)), &env); pace = Some((out.repaint_after, out.interactive_transition)); }); });
-    let (after, smooth) = pace.unwrap();
-    assert!(after <= std::time::Duration::from_millis(17) && smooth, "{after:?}");
+    for locked in [false, true] {
+        h.screen_locked = locked;
+        let after = h.frame_at_refresh(vec![], 60.0);
+        let moving = crate::bar_layout::animations_enabled() && !locked;
+        assert_eq!(h.interactive_transition, moving);
+        let expected = if moving { std::time::Duration::from_secs_f64(1.0 / 60.0) } else { std::time::Duration::from_secs(1) };
+        assert_eq!(after, expected);
+    }
 }
 
 /// 工作台比其他页面宽：切过去时岛体连续变宽，内容不跳，鼠标停在变窄后的空处也不收起。
