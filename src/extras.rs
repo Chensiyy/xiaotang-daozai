@@ -1835,7 +1835,7 @@ pub(crate) fn settings_label(ui:&mut egui::Ui,text:&str){
 }
 const SUPPORT_RECENT: &str = "support-recent";
 const SUPPORT_WALL: &str = "support-wall";
-const BUNDLED_SUPPORTERS: usize = 276;
+const BUNDLED_SUPPORTERS: usize = 277;
 
 fn about_sponsor(ui:&mut egui::Ui){
     let accent=settings_color(ui.ctx(),Color32::from_rgb(204,188,255),Color32::from_rgb(99,67,168));
