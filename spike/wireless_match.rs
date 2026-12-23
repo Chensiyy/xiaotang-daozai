@@ -241,7 +241,7 @@ impl Session {
         if let Some(rx) = &self.pending {
             match rx.try_recv() {
                 Ok(rows) => self.rows = rows,
-                Err(TryRecvError::Empty) if start.elapsed() < Duration::from_secs(12) => {
+                Err(TryRecvError::Empty) if start.elapsed() < crate::bt::MATCH_WINDOW => {
                     ui.ctx().request_repaint_after(Duration::from_millis(150));
                     ui.horizontal(|ui| {
                         ui.spinner();
@@ -295,7 +295,7 @@ impl Session {
         let level = item.reading(devices);
         // 休眠或限频期间沿用设备自己的有效期，只有本次扫描后的新读数可核对。
         let previous = level.is_some_and(|r| r.observed < start);
-        let waiting = item.route != "None" && level.is_none() && start.elapsed() < Duration::from_secs(12);
+        let waiting = item.route != "None" && level.is_none() && start.elapsed() < crate::bt::MATCH_WINDOW;
         let saved = self.saved.get(&item.key()).cloned();
         ui.separator();
         ui.push_id(index, |ui| {

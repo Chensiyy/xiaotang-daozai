@@ -398,6 +398,7 @@ pub(super) fn run(
 struct Enhancement {
     executable: Option<PathBuf>,
     worker: Option<halo_worker::Worker>,
+    pending_match: Option<Instant>,
     retiring: Option<(std::thread::JoinHandle<()>, Vec<halo_worker::Receiver>)>,
     targets: Vec<halo_worker::Receiver>,
     generation: u64,
@@ -459,9 +460,11 @@ impl Enhancement {
                 worker.set_targets(self.generation, self.targets.clone());
             }
         }
-        self.worker
-            .as_ref()?
-            .snapshot(now)
+        let worker = self.worker.as_ref()?;
+        if let Some(start) = self.pending_match.take().filter(|start| now.saturating_duration_since(*start) < super::MATCH_WINDOW) {
+            worker.refresh(start);
+        }
+        worker.snapshot(now)
             .filter(|snapshot| snapshot.generation == self.generation)
     }
 }
@@ -721,8 +724,8 @@ fn run_scans(
                 );
                 if let (Some(reply), true, Some(ids)) = (request, scanned, &instances) {
                     battery.refresh(now);
-                    if let Some(worker) = &enhancement.worker {
-                        worker.refresh();
+                    if !enhancement.targets.is_empty() {
+                        enhancement.pending_match = Some(now);
                     }
                     let _ = reply.send(match_candidates(ids, devices, &battery, &enhancement));
                 }
