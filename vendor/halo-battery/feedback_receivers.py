@@ -244,7 +244,7 @@ class VgnDragonfly3ProProvider(_VerifiedReceiverProvider):
         return _read_interrupt_battery(device, request, _decode_dragonfly_3_pro)
 
 
-def _decode_compx_online(reply):
+def _decode_ipi_qi_pro_online(reply):
     if (len(reply) == compx.PAYLOAD_LEN and reply.startswith(b"\x08\x03\x00")
             and reply[6] in (0, 1) and any(reply[3:-1])
             and reply[-1] == compx.checksum(reply[:-1])):
@@ -264,14 +264,6 @@ def _decode_compx_power(reply):
     return level, charging == 1 if charging in (0, 1) else None
 
 
-def _read_online_compx(device):
-    online = b"\x08\x03" + bytes(14)
-    online += bytes((compx.checksum(online),))
-    if _read_interrupt_battery(device, online, _decode_compx_online) is not True:
-        return None
-    return _read_interrupt_battery(device, bytes(compx.make_request()), _decode_compx_power)
-
-
 class IpiQiProProvider(_VerifiedReceiverProvider):
     # IPI 网页驱动把 FB4F 列为 2.4 GHz 鼠标，先查在线状态，再查电量。
     # https://controlhub.top/IPIGAME/cfg.json
@@ -286,7 +278,11 @@ class IpiQiProProvider(_VerifiedReceiverProvider):
     report_proof = "ipi_qi_pro_report_verified"
 
     def read_battery(self, device):
-        return _read_online_compx(device)
+        online = b"\x08\x03" + bytes(14)
+        online += bytes((compx.checksum(online),))
+        if _read_interrupt_battery(device, online, _decode_ipi_qi_pro_online) is not True:
+            return None
+        return _read_interrupt_battery(device, bytes(compx.make_request()), _decode_compx_power)
 
 
 def _decode_dragonfly_3_se(reply):

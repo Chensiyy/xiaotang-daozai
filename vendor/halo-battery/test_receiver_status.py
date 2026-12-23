@@ -16,13 +16,6 @@ with patch.dict(sys.modules, {"hid": ModuleType("hid")}):
     from providers import compx, corsair, razer
 
 
-# 反馈 #267 中 Mercury M2 的在线和电量回包，百分比取设备直接返回的值。
-MERCURY_M2 = (
-    bytes.fromhex("08 03 00 00 00 01 01 99 3b fd 00 00 00 00 00 00 77"),
-    bytes.fromhex("08 04 00 00 00 02 32 00 0f 1c 00 00 00 00 00 00 ea"),
-)
-
-
 def samples():
     # 各项均为 50%，只验证读到的字段，不把模拟值当实测值。
     yield 0x4001, [report("06 00 00 81 01 00 00 00 03 01 b2", 41)]
@@ -32,7 +25,8 @@ def samples():
     for pid in (0xD107, 0xD108):
         yield pid, [report("b4 06", 20) + report("b2", 44)]
     power = report("08 04 00 00 00 00 32 01", 16)
-    yield 0xF575, MERCURY_M2
+    yield 0xF575, [bytes.fromhex("08 03 00 00 00 01 01 99 3b fd 00 00 00 00 00 00 77"),
+                   bytes.fromhex("08 04 00 00 00 02 32 00 0f 1c 00 00 00 00 00 00 ea")]
     for pid in (0xFB3E, 0xF58E, 0xD3FB):
         yield pid, [power + bytes([compx.checksum(power)])]
     for pid in (0x124F, 0x1155):
@@ -74,7 +68,7 @@ class ReceiverStatusTests(unittest.TestCase):
             product = channel.products[0] if channel.products else ""
         row = metadata.WinHidMcReportTest().metadata(
             dll, interface=2 if channel.interface is None else channel.interface, product=product)
-        row["manufacturer_string"] = "Darmoshark"
+        row["manufacturer_string"] = "Compx" if pid == 0xF575 else "Darmoshark"
         self.rows = [row]
         return ReceiverStatusProvider()
 
@@ -96,22 +90,43 @@ class ReceiverStatusTests(unittest.TestCase):
                 self.assertEqual(self.prepare(pid, replies, failed=True).poll(), [])
                 self.assertFalse(self.dev.opened)
 
-    def test_mercury_m2_checks_collection_and_online_status_before_power(self):
+    def test_mercury_exact_report_and_negative_cases(self):
+        online = bytes.fromhex("08 03 00 00 00 01 01 99 3b fd 00 00 00 00 00 00 77")
+        power = bytes.fromhex("08 04 00 00 00 02 32 00 0f 1c 00 00 00 00 00 00 ea")
+        status_request = bytes.fromhex("08 03 00 00 00 00 00 00 00 00 00 00 00 00 00 00 4a")
+        power_request = bytes(compx.make_request())
+        result, = self.prepare(0xF575, [status_request, online, power_request, power], product="2.4G Wireless Receiver").poll()
+        self.assertEqual(result.level, 50)
+        self.assertFalse(result.charging)
+        self.assertTrue(result.charging_known)
+        self.assertTrue(result.approx.startswith("about 50%"))
+        self.assertEqual(self.dev.writes, [("output", status_request), ("output", power_request)])
+        def mutate(frame, index, value):
+            data = bytearray(frame)
+            data[index] = value
+            data[-1] = compx.checksum(data[:-1])
+            return bytes(data)
         for usage, interface in [((0xFF04, 2), 1), ((0xFF03, 0), 1), ((0xFF05, 0), 1), ((0xFF02, 2), 0)]:
             self.assertFalse(verified_channel((0x3554, 0xF575), usage, interface, "2.4g wireless receiver",
                                               (17, 17, 0), lambda *_: True))
-        self.assertIn((0x3554, 0xF575), CHANNELS)
-        result, = self.prepare(0xF575, MERCURY_M2, product="2.4G Wireless Receiver").poll()
-        self.assertEqual((result.level, result.charging, result.charging_known), (50, False, True))
-        self.assertEqual(self.dev.writes, [
-            ("output", report("08 03", 16) + b"\x4a"),
-            ("output", report("08 04", 16) + b"\x49"),
-        ])
-        online, power = MERCURY_M2
-        offline = online[:6] + b"\0" + online[7:-1] + b"\x78"
-        self.assertFalse(self.prepare(0xF575, [offline, power]).poll())
-        self.assertEqual(len(self.dev.writes), 1)
-        self.assertFalse(self.prepare(0xF575, [online, power[:-1] + b"\0"]).poll())
+        self.assertFalse(self.prepare(0xF575, [mutate(online, 6, 0), power]).poll())
+        self.assertEqual(self.dev.writes, [("output", status_request)])
+        for replies in ([status_request], [online, power_request],
+                        [online, mutate(power, 5, 1)], [online, mutate(power, 6, 101)],
+                        [online, power[:-1] + bytes([power[-1] ^ 1])]):
+            self.assertFalse(self.prepare(0xF575, replies).poll())
+        state, = self.prepare(0xF575, [online, mutate(power, 7, 1)]).poll()
+        self.assertTrue(state.charging)
+        state, = self.prepare(0xF575, [online, mutate(power, 7, 2)]).poll()
+        self.assertFalse(state.charging_known)
+        provider = self.prepare(0xF575, [online, power], product="Other")
+        self.assertFalse(provider.poll()); self.assertFalse(self.dev.opened)
+        provider = self.prepare(0xF575, [online, power])
+        self.rows[0]["manufacturer_string"] = "Other"
+        self.assertFalse(provider.poll()); self.assertFalse(self.dev.opened)
+        provider = self.prepare(0xF575, [online, power])
+        self.rows *= 2
+        self.assertFalse(provider.poll()); self.assertFalse(self.dev.opened)
 
     def test_aula_rejects_stale_offline_echo_and_invalid_levels(self):
         provider = self.prepare(0x4001, [])
