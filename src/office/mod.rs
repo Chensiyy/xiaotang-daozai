@@ -420,7 +420,8 @@ impl App {
         }
     }
 
-    fn office_track(&self) -> Color32 { if self.glassy() || self.effective_skin().is_lens() { Color32::from_white_alpha(18) } else { theme::TRACK } }
+    /// 岛体透出桌面的皮肤，输入框要自己垫一层底。
+    fn office_clear(&self) -> bool { self.glassy() || self.effective_skin().is_lens() || self.effective_skin().is_glass() }
 
     /// 左侧导航：上面切分栏，下面是演示保护和下班收尾。
     fn office_rail(&mut self, c: &Card, env: &Env, tabs: &[(Tab, &'static str)], searching: bool) {
@@ -479,32 +480,35 @@ impl App {
     fn office_bar(&mut self, c: &Card) {
         let body = self.settings.office_size.body();
         let (x, y, w, mid) = (body.left(), BAR_Y, body.width(), BAR_Y + BAR_H / 2.0);
-        c.fill(x, y, w, BAR_H, 10.0, self.office_track());
+        let bar = Rect::from_min_size(egui::pos2(x, y), Vec2::new(w, BAR_H));
         if self.office.typing {
+            paint::input_plate(c, bar, 10.0, self.office_clear(), 0.0);
             c.stroke(x, y, w, BAR_H, 10.0, 1.2, paint::alpha(theme::BLUE, 0.75));
             // 清空并回到原来的分栏。
             let close = c.hit(body.right() - 30.0, y, 30.0, BAR_H, "office-clear").on_hover_text(crate::tr!("清空并返回（Esc）", "Clear and go back (Esc)")).on_hover_cursor(egui::CursorIcon::PointingHand);
             let (hover, _) = c.hover_t(&close);
-            c.circle(body.right() - 16.0, mid, 8.0, Color32::from_white_alpha(26 + (hover * 30.0) as u8));
+            c.circle(body.right() - 16.0, mid, 8.0, paint::mix(Color32::from_gray(62), Color32::from_gray(74), hover));
             paint::close(c, body.right() - 16.0, mid, 2.7, theme::WHITE);
             if close.clicked() { self.office_stop_typing(); }
         } else {
             let field = c.hit(x, y, w, BAR_H, "office-add").on_hover_cursor(egui::CursorIcon::Text);
             let (hover, _) = c.hover_t(&field);
-            c.fill(x, y, w, BAR_H, 10.0, Color32::from_white_alpha((hover * 14.0) as u8));
+            paint::input_plate(c, bar, 10.0, self.office_clear(), hover);
+            let ink = paint::hint_ink(hover);
             // 快捷键写在右边，像键帽一样。
             let mut right = body.right() - 8.0;
             if !self.settings.office_hotkey.is_empty() && !self.office.hotkey_error {
                 for name in self.settings.office_hotkey.split('+').rev() {
                     let name = if name == "Space" { crate::tr!("空格", "Space") } else { name };
-                    let key = c.text_w(name, 10.0, W::Semibold) + 10.0;
+                    let key = c.text_w(name, 10.5, W::Semibold) + 11.0;
                     right -= key;
-                    c.fill(right, mid - 8.5, key, 17.0, 5.0, Color32::from_white_alpha(18));
-                    c.centered_text(right + key / 2.0, mid, name, 10.0, W::Semibold, Color32::from_gray(178), H::Center);
+                    c.fill(right, mid - 8.5, key, 17.0, 5.0, Color32::from_gray(50));
+                    c.stroke(right, mid - 8.5, key, 17.0, 5.0, 0.8, Color32::from_gray(104));
+                    c.centered_text(right + key / 2.0, mid, name, 10.5, W::Semibold, theme::WHITE, H::Center);
                     right -= 4.0;
                 }
             }
-            self.text(c, x + 32.0, mid, &c.fit(crate::tr!("记一条待办，或搜索全部内容", "Add a task, or search everything"), 13.0, W::Regular, right - x - 44.0), 13.0, theme::GRAY, H::Left);
+            self.text(c, x + 32.0, mid, &c.fit(crate::tr!("记一条待办，或搜索全部内容", "Add a task, or search everything"), 13.0, W::Regular, right - x - 44.0), 13.0, ink, H::Left);
             if field.clicked() { self.office_start_typing(); }
         }
         paint::plus(c, x + 16.0, mid, 6.0, theme::LINK_SOFT, Color32::BLACK);
@@ -525,7 +529,7 @@ impl App {
         let (x, y, w, h) = (area.left() - 8.0, area.top(), area.width() + 16.0, area.height());
         let hit = c.hit(x, y, w, h, id);
         let (hover, _) = c.hover_t(&hit);
-        c.fill(x, y + 1.0, w, h - 2.0, 9.0, Color32::from_white_alpha(base + (hover * 16.0) as u8));
+        c.fill(x, y + 1.0, w, h - 2.0, 9.0, paint::veil(base + (hover * 20.0) as u8));
         hit
     }
 
@@ -655,7 +659,7 @@ impl App {
         let before = self.office.query.clone();
         let edit = egui::TextEdit::singleline(&mut self.office.query).id(egui::Id::new("office-quick-input")).frame(false).margin(egui::Margin::ZERO)
             .vertical_align(egui::Align::Center).text_color(theme::WHITE).font(theme::font(13.5, W::Regular)).desired_width(rect.width())
-            .hint_text(egui::RichText::new(crate::tr!("明天下午三点 交周报，或输入关键词搜索", "Submit report tomorrow 3pm, or search")).color(theme::DIM).font(theme::font(13.5, W::Regular)));
+            .hint_text(egui::RichText::new(crate::tr!("明天下午三点 交周报，或输入关键词搜索", "Submit report tomorrow 3pm, or search")).color(Color32::from_gray(200)).font(theme::font(13.5, W::Regular)));
         let response = ui.put(rect, edit);
         if self.office.query != before { self.office.selected = 0; }
         if !self.office.focused {
