@@ -9,11 +9,18 @@ from worker import Engine, Gateway, Receiver, ScopedProvider
 from test_feedback_receivers import FakeDevice, report
 import test_win_hid_mc_report as metadata
 import test_sony_serial as serial
-from receiver_status import CHANNELS, ReceiverStatusProvider
+from receiver_status import CHANNELS, ReceiverStatusProvider, verified_channel
 
 with patch.dict(sys.modules, {"hid": ModuleType("hid")}):
     from provider_registry import PROVIDERS, MchoseV7Provider
     from providers import compx, corsair, razer
+
+
+# 反馈 #267 中 Mercury M2 的在线和电量回包，百分比取设备直接返回的值。
+MERCURY_M2 = (
+    bytes.fromhex("08 03 00 00 00 01 01 99 3b fd 00 00 00 00 00 00 77"),
+    bytes.fromhex("08 04 00 00 00 02 32 00 0f 1c 00 00 00 00 00 00 ea"),
+)
 
 
 def samples():
@@ -25,6 +32,7 @@ def samples():
     for pid in (0xD107, 0xD108):
         yield pid, [report("b4 06", 20) + report("b2", 44)]
     power = report("08 04 00 00 00 00 32 01", 16)
+    yield 0xF575, MERCURY_M2
     for pid in (0xFB3E, 0xF58E, 0xD3FB):
         yield pid, [power + bytes([compx.checksum(power)])]
     for pid in (0x124F, 0x1155):
@@ -87,6 +95,23 @@ class ReceiverStatusTests(unittest.TestCase):
                 self.assertEqual(self.prepare(pid, [r[:3] for r in replies]).poll(), [])
                 self.assertEqual(self.prepare(pid, replies, failed=True).poll(), [])
                 self.assertFalse(self.dev.opened)
+
+    def test_mercury_m2_checks_collection_and_online_status_before_power(self):
+        for usage, interface in [((0xFF04, 2), 1), ((0xFF03, 0), 1), ((0xFF05, 0), 1), ((0xFF02, 2), 0)]:
+            self.assertFalse(verified_channel((0x3554, 0xF575), usage, interface, "2.4g wireless receiver",
+                                              (17, 17, 0), lambda *_: True))
+        self.assertIn((0x3554, 0xF575), CHANNELS)
+        result, = self.prepare(0xF575, MERCURY_M2, product="2.4G Wireless Receiver").poll()
+        self.assertEqual((result.level, result.charging, result.charging_known), (50, False, True))
+        self.assertEqual(self.dev.writes, [
+            ("output", report("08 03", 16) + b"\x4a"),
+            ("output", report("08 04", 16) + b"\x49"),
+        ])
+        online, power = MERCURY_M2
+        offline = online[:6] + b"\0" + online[7:-1] + b"\x78"
+        self.assertFalse(self.prepare(0xF575, [offline, power]).poll())
+        self.assertEqual(len(self.dev.writes), 1)
+        self.assertFalse(self.prepare(0xF575, [online, power[:-1] + b"\0"]).poll())
 
     def test_aula_rejects_stale_offline_echo_and_invalid_levels(self):
         provider = self.prepare(0x4001, [])

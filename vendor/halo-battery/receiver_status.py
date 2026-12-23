@@ -82,6 +82,11 @@ def _compx(dev, _):
     return _ask(dev, bytes(compx.make_request()), _decode_compx_power)
 
 
+def _online_compx(dev, _):
+    from feedback_receivers import _read_online_compx
+    return _read_online_compx(dev)
+
+
 def _bitmouse(dev, _):
     # ATK Zero 和 NK 的电量命令相同，充电命令不同，此处只取百分比。
     from providers import atk_bitmouse
@@ -318,6 +323,8 @@ CHANNELS = {
     (0x362D, 0xD107): Channel("京东京造 M5", "mouse", (0xFFC1, 1), _io(0xB4, 64, 0xB3), _jz_m5),
     (0x362D, 0xD108): Channel("京东京造 M5", "mouse", (0xFFC1, 1), _io(0xB4, 64, 0xB3), _jz_m5),
     (0x3554, 0xFB3E): Channel("VGN 无线鼠标", "mouse", (0xFF02, 2), _io(8, 17), _compx),
+    (0x3554, 0xF575): Channel("GravaStar Mercury M2", "mouse", (0xFF02, 2), _io(8, 17), _online_compx,
+                             interface=1, products=("2.4g wireless receiver",)),
     (0x3554, 0xF58E): Channel("ATK/VXE 1K", "mouse", (0xFF02, 2), _io(8, 17), _compx),
     (0x35BB, 0xD3FB): Channel("HECATE 无线鼠标", "mouse", (0xFF02, 2), _io(8, 17), _compx),
     (0x373B, 0x124F): Channel("ATK L0 8K", "mouse", (0xFF05, 1), _io(8, 64), _bitmouse),
