@@ -1,6 +1,7 @@
 //! 工作台：把日程、待办、文件、剪贴板和消息放在一个功能页里，另有快捷输入、演示保护和下班收尾。
 //! 页面没有开启时，这里的提醒、快捷键和保护都不工作。
 pub mod call;
+mod drag;
 pub(crate) mod input;
 mod tabs;
 
@@ -96,6 +97,11 @@ pub(crate) struct State {
     /// 已交给系统注册的快捷键，变化时才重新注册。
     hotkey: Option<String>,
     pub hotkey_error: bool,
+    /// 正拿在手上、准备放到时间轴的内容，以及松手会落到的时间。
+    pub drag: Option<drag::Drag>,
+    aim: Option<drag::Aim>,
+    /// 聊天未读和演示回顾没有固定编号，只在本批消息还在时复用待办。
+    message_tasks: std::collections::HashMap<drag::Message, u128>,
 }
 
 fn private_message(alert: &Alert) -> bool {
@@ -240,6 +246,11 @@ impl App {
     pub(crate) fn tick_office(&mut self, env: &Env) {
         if self.page != OFFICE_PAGE || !self.open && self.progress() < 0.03 { self.office.view = None; }
         if !self.open && self.office.typing { self.office_stop_typing(); }
+        self.office.message_tasks.retain(|source, _| match source {
+            drag::Message::Chat(unread) => self.pending_messengers.contains(unread),
+            drag::Message::Recap(count) => self.office.missed.len() == *count,
+            drag::Message::Mail(..) => false,
+        });
         if !self.office_on() {
             self.office.manual = false;
             self.office.missed.clear();
